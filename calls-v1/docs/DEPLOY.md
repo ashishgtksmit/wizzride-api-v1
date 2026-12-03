@@ -68,3 +68,13 @@ Don't upload `captain-v1/tests/`.
     bash calls-v1/tests/auth_http_test.sh <structure dump .sql>   # throwaway local MariaDB only
     bash captain-v1/tests/trips_http_test.sh <structure dump .sql>  # fake old API, throwaway DB
     bash captain-v1/tests/checklist_http_test.sh <structure dump .sql>
+
+## Upload 5 — selfie face match (item 5b)
+
+Do Upload 4 first if it is not done yet. Take a DB backup, then:
+
+1. SQL: `calls-v1/migrations/2026_12_03_005_face.sql` (undo: `2026_12_03_005_face.undo.sql`)
+2. File: `captain-v1/src/Checklist.php`
+
+Run the SQL **before** uploading the file (the new code reads `app_face`).
+Optional config (`local.production.php`): `'face_threshold' => 0.40`, `'face_alert_email' => '...'`.

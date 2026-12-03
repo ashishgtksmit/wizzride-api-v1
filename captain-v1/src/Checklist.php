@@ -91,6 +91,8 @@ function cap_checklist_state(array $driver): array
         'odometer_start' => $odo['start'],
         'odometer_end' => $odo['end'],
         'last_reading' => cap_last_reading($car),
+        'selfie_match' => $row['selfie_match'] ?? null,
+        'face_refs' => cap_face_ref($driver) === null ? cap_face_ref_urls($driver) : [],
         'ready' => $selfie && $vehicle && $odo['start'] !== null,
     ];
 }
@@ -140,18 +142,133 @@ function cap_checklist_today(): void
     Response::success(cap_checklist_state(app_require_driver()));
 }
 
-/** POST /checklist/selfie (multipart: photo, faces) — the phone checks there is exactly one face. */
+/** The driver's enrolled reference face, or null. */
+function cap_face_ref(array $driver): ?array
+{
+    $rows = app_query('SELECT * FROM app_face WHERE driver_id = ?', 'i', [(int) $driver['driver_id']]);
+    return $rows[0] ?? null;
+}
+
+/** Profile + licence photo URLs from the old driver record; the phone compares the first selfie with them. */
+function cap_face_ref_urls(array $driver): array
+{
+    $rows = app_query('SELECT driver_photo, driver_license FROM driver_details WHERE driver_id = ?', 'i', [(int) $driver['driver_id']]);
+    $prefix = (string) (app_config()['driver_docs_url'] ?? 'https://www.wizzride.com/app/api/driverDocs/');
+    return array_values(array_filter([$rows[0]['driver_photo'] ?? '', $rows[0]['driver_license'] ?? ''],
+        fn ($u) => str_starts_with((string) $u, $prefix))); // only our own uploads, never a link from elsewhere
+}
+
+/** A JSON list of 64–512 finite numbers, or null. */
+function cap_embedding(mixed $v): ?array
+{
+    $a = is_string($v) ? json_decode($v, true) : $v;
+    if (!is_array($a) || !array_is_list($a) || count($a) < 64 || count($a) > 512) {
+        return null;
+    }
+    foreach ($a as $x) {
+        if (!is_int($x) && !is_float($x) || !is_finite((float) $x)) {
+            return null;
+        }
+    }
+    return array_map('floatval', $a);
+}
+
+/** Cosine similarity, -1..1 (0 for different lengths or an empty vector). */
+function cap_cosine(array $a, array $b): float
+{
+    if (count($a) !== count($b)) {
+        return 0.0;
+    }
+    $dot = $na = $nb = 0.0;
+    foreach ($a as $i => $x) {
+        $dot += $x * $b[$i];
+        $na += $x * $x;
+        $nb += $b[$i] * $b[$i];
+    }
+    return $na > 0 && $nb > 0 ? $dot / sqrt($na * $nb) : 0.0;
+}
+
+/** Reference face + the last 5 matched selfies (rolling, so the check follows beards, glasses, ageing). */
+function cap_face_gallery(array $driver, array $ref): array
+{
+    $out = [json_decode((string) $ref['embedding'], true)];
+    foreach (app_query("SELECT selfie_embedding FROM app_checklist WHERE driver_id = ? AND day < ? AND selfie_match IN ('ok','new')
+            AND selfie_embedding IS NOT NULL ORDER BY day DESC LIMIT 5", 'is', [(int) $driver['driver_id'], cap_today()]) as $r) {
+        $out[] = json_decode((string) $r['selfie_embedding'], true);
+    }
+    return array_values(array_filter($out, 'is_array'));
+}
+
+/** Second "unverified" selfie in a row: email the resource team lead (never blocks the driver). */
+function cap_face_alert(array $driver): void
+{
+    $rows = app_query('SELECT selfie_match FROM app_checklist WHERE driver_id = ? AND selfie_at IS NOT NULL ORDER BY day DESC LIMIT 2',
+        'i', [(int) $driver['driver_id']]);
+    if (count($rows) < 2 || $rows[1]['selfie_match'] !== 'unverified') {
+        return;
+    }
+    $name = trim(($driver['driver_fname'] ?? '') . ' ' . ($driver['driver_lname'] ?? ''));
+    $to = (string) (app_config()['face_alert_email'] ?? 'ashish.mittal@wizzride.com');
+    try {
+        cap_legacy('sendemail', [
+            'message' => "Driver $name (ID {$driver['driver_id']}) did not match their saved face on 2 selfie check-ins in a row. "
+                . 'They were allowed to drive; please check today\'s selfie in the checklist records.',
+            'subjectname' => "Selfie check: driver $name not verified twice",
+            'fromaddress' => 'customersupport@wizzride.com', 'fromname' => 'Wizzride Captain App',
+            'toaddress' => $to, 'toname' => 'Resource Team',
+            'ccaddress' => '', 'ccname' => '', 'bccaddress' => '', 'bccname' => '', 'attachmentname' => '',
+        ]);
+    } catch (Throwable $e) {
+        error_log('captain face alert failed: ' . $e->getMessage()); // the selfie is saved either way
+    }
+}
+
+/**
+ * POST /checklist/selfie (multipart: photo, faces, embedding?, ref_embeddings?, accept?)
+ * The phone checks there is exactly one face and sends its embedding. First selfie: compared with the
+ * profile/licence photos (ref_embeddings) and becomes the reference. Later: compared with the reference
+ * + last 5 matched selfies. No match → FACE_MISMATCH (retake); accept=1 saves it as "unverified".
+ */
 function cap_checklist_selfie(): void
 {
     $driver = app_require_driver();
     if ((int) ($_POST['faces'] ?? 0) !== 1) {
         Response::error('FACE_NOT_CLEAR', 'Keep only your face in the circle, in good light.', 422);
     }
+    $emb = cap_embedding($_POST['embedding'] ?? null);
+    $ref = cap_face_ref($driver);
+    $match = 'unchecked'; // no embedding: older app, or the model failed on this phone
+    $score = null;
+    if ($emb !== null) {
+        $gallery = $ref !== null ? cap_face_gallery($driver, $ref)
+            : array_values(array_filter(array_map('cap_embedding', (array) json_decode((string) ($_POST['ref_embeddings'] ?? '[]'), true))));
+        if ($gallery === []) {
+            $match = 'new'; // no usable profile photo: the first selfie becomes the reference
+        } else {
+            $score = max(array_map(fn ($g) => cap_cosine($emb, $g), $gallery));
+            $threshold = (float) (app_config()['face_threshold'] ?? 0.40); // calibrate on real phones from selfie_score
+            if ($score >= $threshold) {
+                $match = $ref !== null ? 'ok' : 'new';
+            } elseif (($_POST['accept'] ?? '') !== '1') {
+                Response::error('FACE_MISMATCH', 'This does not look like your saved photo. Retake it in good light.', 422);
+            } else {
+                $match = 'unverified';
+            }
+        }
+    }
     $path = cap_save_photo('photo', (int) $driver['driver_id'], 'selfie');
     cap_ensure_row($driver);
-    // shortcut: no face match against the reference photo yet (item 5b); the selfie is stored for review
-    app_query('UPDATE app_checklist SET selfie_path = ?, selfie_at = NOW() WHERE driver_id = ? AND day = ?',
-        'sis', [$path, (int) $driver['driver_id'], cap_today()]);
+    $before = cap_checklist_row($driver)['selfie_match'] ?? null;
+    app_query('UPDATE app_checklist SET selfie_path = ?, selfie_at = NOW(), selfie_embedding = ?, selfie_score = ?, selfie_match = ?
+        WHERE driver_id = ? AND day = ?', 'ssdsis', [$path, in_array($match, ['ok', 'new'], true) ? json_encode($emb) : null,
+        $score === null ? null : round($score, 3), $match, (int) $driver['driver_id'], cap_today()]);
+    if ($match === 'new') {
+        app_query('INSERT IGNORE INTO app_face (driver_id, embedding, photo_path, source, score, created_at) VALUES (?, ?, ?, ?, ?, NOW())',
+            'isssd', [(int) $driver['driver_id'], json_encode($emb), $path, $score === null ? 'self' : 'profile', $score === null ? null : round($score, 3)]);
+    }
+    if ($match === 'unverified' && $before !== 'unverified') {
+        cap_face_alert($driver);
+    }
     Response::success(cap_checklist_state($driver));
 }
 
