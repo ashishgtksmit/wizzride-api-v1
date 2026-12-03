@@ -10,6 +10,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../calls-v1/src/Core.php';
 require_once __DIR__ . '/../calls-v1/src/Auth.php';
 require_once __DIR__ . '/src/Trips.php';
+require_once __DIR__ . '/src/Aws.php';
 require_once __DIR__ . '/src/Checklist.php';
 
 /** Wraps a handler that changes data: refused for view-only test logins (config view_only_logins). */

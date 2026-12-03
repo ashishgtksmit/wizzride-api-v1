@@ -85,3 +85,10 @@ Lets Ashish open a real driver's app (Kumar B, 9679611640) with the OTP sent to 
 That login can only look: board, drop, no-show, call, selfie, vehicle check and odometer answer VIEW_ONLY.
 Files: `calls-v1/src/Auth.php`, `calls-v1/config/local.production.php`, `captain-v1/index.php`.
 Remove the number from `view_only_logins` in the config to switch it off.
+
+## Upload 7 — selfie compared by AWS Rekognition (no SQL)
+
+Files: `captain-v1/index.php`, `captain-v1/src/Aws.php` (new), `captain-v1/src/Checklist.php`,
+`calls-v1/config/local.production.php` (after the AWS keys are added to its `aws` section).
+Until the keys are there, selfies are saved as "unchecked" (the driver is never blocked).
+Config: `aws` => ['key', 'secret', 'region' => 'ap-south-1']; `face_similarity` (default 90, 0–100).

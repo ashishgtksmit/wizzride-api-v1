@@ -92,7 +92,6 @@ function cap_checklist_state(array $driver): array
         'odometer_end' => $odo['end'],
         'last_reading' => cap_last_reading($car),
         'selfie_match' => $row['selfie_match'] ?? null,
-        'face_refs' => cap_face_ref($driver) === null ? cap_face_ref_urls($driver) : [],
         'ready' => $selfie && $vehicle && $odo['start'] !== null,
     ];
 }
@@ -117,7 +116,7 @@ function cap_save_photo(string $field, int $driverId, string $label): string
     if ((int) $f['size'] > CAP_MAX_PHOTO_BYTES || $info === false || !in_array($info[2], [IMAGETYPE_JPEG, IMAGETYPE_PNG], true)) {
         Response::error('PHOTO_INVALID', 'That photo could not be used. Please take it again.', 422);
     }
-    $root = rtrim((string) (app_config()['storage_dir'] ?? dirname(__DIR__) . '/storage'), '/');
+    $root = cap_storage_root();
     $rel = cap_today() . '/' . $driverId . '_' . $label . '_' . bin2hex(random_bytes(6)) . ($info[2] === IMAGETYPE_PNG ? '.png' : '.jpg');
     $dir = dirname("$root/$rel");
     if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) {
@@ -149,54 +148,59 @@ function cap_face_ref(array $driver): ?array
     return $rows[0] ?? null;
 }
 
-/** Profile + licence photo URLs from the old driver record; the phone compares the first selfie with them. */
-function cap_face_ref_urls(array $driver): array
+function cap_storage_root(): string
+{
+    return rtrim((string) (app_config()['storage_dir'] ?? dirname(__DIR__) . '/storage'), '/');
+}
+
+/** Profile + licence photo files from the old driver record (old uploads live in app/api/driverDocs/). */
+function cap_profile_photo_files(array $driver): array
 {
     $rows = app_query('SELECT driver_photo, driver_license FROM driver_details WHERE driver_id = ?', 'i', [(int) $driver['driver_id']]);
     $prefix = (string) (app_config()['driver_docs_url'] ?? 'https://www.wizzride.com/app/api/driverDocs/');
-    return array_values(array_filter([$rows[0]['driver_photo'] ?? '', $rows[0]['driver_license'] ?? ''],
-        fn ($u) => str_starts_with((string) $u, $prefix))); // only our own uploads, never a link from elsewhere
-}
-
-/** A JSON list of 64–512 finite numbers, or null. */
-function cap_embedding(mixed $v): ?array
-{
-    $a = is_string($v) ? json_decode($v, true) : $v;
-    if (!is_array($a) || !array_is_list($a) || count($a) < 64 || count($a) > 512) {
-        return null;
-    }
-    foreach ($a as $x) {
-        if (!is_int($x) && !is_float($x) || !is_finite((float) $x)) {
-            return null;
+    $dir = rtrim((string) (app_config()['driver_docs_dir'] ?? dirname(__DIR__, 2) . '/driverDocs'), '/');
+    $out = [];
+    foreach ([$rows[0]['driver_photo'] ?? '', $rows[0]['driver_license'] ?? ''] as $url) {
+        $name = str_starts_with((string) $url, $prefix) ? basename(substr((string) $url, strlen($prefix))) : '';
+        if ($name !== '' && is_file("$dir/$name")) {
+            $out[] = "$dir/$name"; // only our own uploads, by file name: never a path from elsewhere
         }
     }
-    return array_map('floatval', $a);
+    return $out;
 }
 
-/** Cosine similarity, -1..1 (0 for different lengths or an empty vector). */
-function cap_cosine(array $a, array $b): float
+/** What today's selfie is compared with: reference + the last 2 matched selfies (follows beards, glasses, ageing). */
+function cap_face_targets(array $driver, array $ref): array
 {
-    if (count($a) !== count($b)) {
-        return 0.0;
+    $root = cap_storage_root();
+    $paths = [$ref['photo_path']];
+    foreach (app_query("SELECT selfie_path FROM app_checklist WHERE driver_id = ? AND day < ? AND selfie_match IN ('ok','new')
+            ORDER BY day DESC LIMIT 2", 'is', [(int) $driver['driver_id'], cap_today()]) as $r) {
+        $paths[] = $r['selfie_path'];
     }
-    $dot = $na = $nb = 0.0;
-    foreach ($a as $i => $x) {
-        $dot += $x * $b[$i];
-        $na += $x * $x;
-        $nb += $b[$i] * $b[$i];
-    }
-    return $na > 0 && $nb > 0 ? $dot / sqrt($na * $nb) : 0.0;
+    return array_values(array_filter(array_map(fn ($p) => "$root/$p", array_unique($paths)), 'is_file'));
 }
 
-/** Reference face + the last 5 matched selfies (rolling, so the check follows beards, glasses, ageing). */
-function cap_face_gallery(array $driver, array $ref): array
+/** Best AWS similarity (0–100) of the selfie with any target, or null if AWS couldn't answer. */
+function cap_face_best(string $selfie, array $targets): ?float
 {
-    $out = [json_decode((string) $ref['embedding'], true)];
-    foreach (app_query("SELECT selfie_embedding FROM app_checklist WHERE driver_id = ? AND day < ? AND selfie_match IN ('ok','new')
-            AND selfie_embedding IS NOT NULL ORDER BY day DESC LIMIT 5", 'is', [(int) $driver['driver_id'], cap_today()]) as $r) {
-        $out[] = json_decode((string) $r['selfie_embedding'], true);
+    $best = null;
+    foreach ($targets as $t) {
+        $s = cap_aws_compare_faces($selfie, (string) file_get_contents($t));
+        if ($s === null) {
+            return $best; // AWS down or not set up: use what we have
+        }
+        $best = max($best ?? 0.0, $s);
+        if ($best >= cap_face_threshold()) {
+            break; // matched: no need to pay for more comparisons
+        }
     }
-    return array_values(array_filter($out, 'is_array'));
+    return $best;
+}
+
+function cap_face_threshold(): float
+{
+    return (float) (app_config()['face_similarity'] ?? 90); // AWS similarity 0–100; tune from app_checklist.selfie_score
 }
 
 /** Second "unverified" selfie in a row: email the resource team lead (never blocks the driver). */
@@ -224,10 +228,11 @@ function cap_face_alert(array $driver): void
 }
 
 /**
- * POST /checklist/selfie (multipart: photo, faces, embedding?, ref_embeddings?, accept?)
- * The phone checks there is exactly one face and sends its embedding. First selfie: compared with the
- * profile/licence photos (ref_embeddings) and becomes the reference. Later: compared with the reference
- * + last 5 matched selfies. No match → FACE_MISMATCH (retake); accept=1 saves it as "unverified".
+ * POST /checklist/selfie (multipart: photo, faces, accept?)
+ * The phone checks one face + a head-turn photo (liveness); the server compares the selfie with AWS Rekognition
+ * (Mumbai). First selfie: compared with the profile/licence photo and becomes the reference. Later: compared with
+ * the reference + last 2 matched selfies. No match → FACE_MISMATCH (retake); accept=1 saves it as "unverified".
+ * AWS not set up or down → saved "unchecked" (never blocks the driver).
  */
 function cap_checklist_selfie(): void
 {
@@ -235,36 +240,31 @@ function cap_checklist_selfie(): void
     if ((int) ($_POST['faces'] ?? 0) !== 1) {
         Response::error('FACE_NOT_CLEAR', 'Keep only your face in the circle, in good light.', 422);
     }
-    $emb = cap_embedding($_POST['embedding'] ?? null);
-    $ref = cap_face_ref($driver);
-    $match = 'unchecked'; // no embedding: older app, or the model failed on this phone
-    $score = null;
-    if ($emb !== null) {
-        $gallery = $ref !== null ? cap_face_gallery($driver, $ref)
-            : array_values(array_filter(array_map('cap_embedding', (array) json_decode((string) ($_POST['ref_embeddings'] ?? '[]'), true))));
-        if ($gallery === []) {
-            $match = 'new'; // no usable profile photo: the first selfie becomes the reference
-        } else {
-            $score = max(array_map(fn ($g) => cap_cosine($emb, $g), $gallery));
-            $threshold = (float) (app_config()['face_threshold'] ?? 0.40); // calibrate on real phones from selfie_score
-            if ($score >= $threshold) {
-                $match = $ref !== null ? 'ok' : 'new';
-            } elseif (($_POST['accept'] ?? '') !== '1') {
-                Response::error('FACE_MISMATCH', 'This does not look like your saved photo. Retake it in good light.', 422);
-            } else {
-                $match = 'unverified';
-            }
-        }
-    }
     $path = cap_save_photo('photo', (int) $driver['driver_id'], 'selfie');
+    $file = cap_storage_root() . "/$path";
+    $ref = cap_face_ref($driver);
+    $targets = $ref !== null ? cap_face_targets($driver, $ref) : cap_profile_photo_files($driver);
+    $score = $targets === [] ? null : cap_face_best((string) file_get_contents($file), $targets);
+    if ($targets === [] && $ref === null) {
+        $match = 'new'; // no usable profile photo: the first selfie becomes the reference
+    } elseif ($score === null) {
+        $match = $ref === null ? 'new' : 'unchecked';
+    } elseif ($score >= cap_face_threshold()) {
+        $match = $ref === null ? 'new' : 'ok';
+    } elseif (($_POST['accept'] ?? '') !== '1') {
+        @unlink($file); // the retake replaces it
+        Response::error('FACE_MISMATCH', 'This does not look like your saved photo. Retake it in good light.', 422);
+    } else {
+        $match = 'unverified';
+    }
     cap_ensure_row($driver);
     $before = cap_checklist_row($driver)['selfie_match'] ?? null;
-    app_query('UPDATE app_checklist SET selfie_path = ?, selfie_at = NOW(), selfie_embedding = ?, selfie_score = ?, selfie_match = ?
-        WHERE driver_id = ? AND day = ?', 'ssdsis', [$path, in_array($match, ['ok', 'new'], true) ? json_encode($emb) : null,
-        $score === null ? null : round($score, 3), $match, (int) $driver['driver_id'], cap_today()]);
+    app_query('UPDATE app_checklist SET selfie_path = ?, selfie_at = NOW(), selfie_score = ?, selfie_match = ? WHERE driver_id = ? AND day = ?',
+        'sdsis', [$path, $score === null ? null : round($score / 100, 3), $match, (int) $driver['driver_id'], cap_today()]);
     if ($match === 'new') {
-        app_query('INSERT IGNORE INTO app_face (driver_id, embedding, photo_path, source, score, created_at) VALUES (?, ?, ?, ?, ?, NOW())',
-            'isssd', [(int) $driver['driver_id'], json_encode($emb), $path, $score === null ? 'self' : 'profile', $score === null ? null : round($score, 3)]);
+        // embedding column is from the first (on-phone) design; AWS works on the photo itself
+        app_query("INSERT IGNORE INTO app_face (driver_id, embedding, photo_path, source, score, created_at) VALUES (?, '[]', ?, ?, ?, NOW())",
+            'issd', [(int) $driver['driver_id'], $path, $score === null ? 'self' : 'profile', $score === null ? null : round($score / 100, 3)]);
     }
     if ($match === 'unverified' && $before !== 'unverified') {
         cap_face_alert($driver);

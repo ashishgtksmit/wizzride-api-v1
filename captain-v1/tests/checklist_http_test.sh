@@ -5,7 +5,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"; ROOT="$(dirname "$HERE")"; SCHEMA="${1:?pass the structure dump}"
 DB=wizzride_wizzrnb5_dbtest; PORT=8096
 TOK=$(printf 'b%.0s' $(seq 64)); CFG=$(mktemp --suffix=.php); STORE=$(mktemp -d); IMG=$(mktemp -d)
-LPORT=8097; STATE=$(mktemp); echo '{"rows":{}}' > "$STATE"
+LPORT=8097; STATE=$(mktemp); echo '{"rows":{}}' > "$STATE"; APORT=8098; ALOG=$(mktemp)
 fail() { echo "FAIL: $*"; exit 1; }
 
 mysql -uroot -e "DROP DATABASE IF EXISTS $DB; CREATE DATABASE $DB; CREATE USER IF NOT EXISTS 't'@'localhost' IDENTIFIED BY 't'; GRANT ALL ON $DB.* TO 't'@'localhost';"
@@ -30,8 +30,9 @@ Image.new('RGB',(64,48),(200,30,30)).save('$IMG/a.jpg')
 open('$IMG/not.jpg','w').write('not an image')"
 
 FAKE_LEGACY_STATE="$STATE" php -S 127.0.0.1:$LPORT "$HERE/tests/fake_legacy.php" >/dev/null 2>&1 & LPID=$!
+FAKE_AWS_LOG="$ALOG" php -S 127.0.0.1:$APORT "$HERE/tests/fake_aws.php" >/dev/null 2>&1 & APID=$!
 APP_API_CONFIG="$CFG" php -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
-trap 'kill $PID $LPID 2>/dev/null; rm -rf "$CFG" "$STORE" "$IMG" "$STATE" "$ROOT/dbcon.php"' EXIT; sleep 1
+trap 'kill $PID $LPID $APID 2>/dev/null; rm -rf "$CFG" "$STORE" "$IMG" "$STATE" "$ALOG" "$ROOT/dbcon.php"' EXIT; sleep 1
 U=http://127.0.0.1:$PORT; A="Authorization: Bearer $TOK"
 get() { curl -s "$U$1" -H "$A"; }
 form() { local p=$1; shift; curl -s -X POST "$U$p" -H "$A" "$@"; }
@@ -49,6 +50,7 @@ expect "$(form /checklist/selfie -F faces=1 -F photo=@$IMG/not.jpg)" PHOTO_INVAL
 expect "$(form /checklist/selfie -F faces=1)" PHOTO_MISSING "photo required"
 expect "$(form /checklist/selfie -F faces=1 -F photo=@$IMG/a.jpg)" '"selfie":true' "selfie saved"
 expect "$(ls "$STORE"/*/ | grep -c selfie)" 1 "selfie file stored"
+rm -f "$STORE"/*/*selfie*
 
 ITEMS='{"tyres":true,"lights":true,"brakes":true,"wipers":true,"clean":true,"documents":true,"first_aid":false,"fuel":true}'
 expect "$(form /checklist/vehicle -F items='{"tyres":true}' -F front=@$IMG/a.jpg)" INVALID_INPUT "every item answered"
@@ -79,29 +81,35 @@ expect "$(get /checklist/today)" '"can_skip":false' "one camera pass a week"
 expect "$(form /checklist/skip)" SKIP_USED "second pass refused"
 expect "$(form /odometer -F kind=start -F reading=60000 -F source=manual -F photo=@$IMG/a.jpg)" '"flag":"jump_6500km"' "big jump since last reading flagged"
 
-# Face match (5b). FA/FB are the same face (cosine 0.99), FC another face (cosine 0 with FA).
-FA=$(python3 -c "print([1.0]*64+[0.0]*64)"); FB=$(python3 -c "print([1.0]*63+[0.8]+[0.1]*64)"); FC=$(python3 -c "print([0.0]*64+[1.0]*64)")
-mysql -uroot $DB -e "DELETE FROM app_checklist; DELETE FROM app_odometer;
-  UPDATE driver_details SET driver_photo='https://www.wizzride.com/app/api/driverDocs/p.png', driver_license='https://evil.example/l.png'"
-S=$(get /checklist/today)
-expect "$S" 'face_refs":\["https:' "profile photo offered for the first-selfie check"
-expect "$(echo "$S" | grep -c evil)" 0 "links outside our driver docs are never offered"
-sel() { form /checklist/selfie -F faces=1 -F photo=@$IMG/a.jpg "$@"; }
-expect "$(sel -F "embedding=$FC" -F "ref_embeddings=[$FA]")" FACE_MISMATCH "first selfie must match the profile photo"
-expect "$(sel -F "embedding=[1,2]" -F "ref_embeddings=[$FA]")" '"selfie_match":"unchecked"' "a broken embedding is saved unchecked, never blocks"
-S=$(sel -F "embedding=$FB" -F "ref_embeddings=[$FA]")
+# Face match (5b): AWS CompareFaces (fake). Same image = same face (99.5), a different image = someone else (12).
+python3 -c "
+from PIL import Image
+Image.new('RGB',(64,48),(30,30,200)).save('$IMG/b.jpg')"
+DOCS=$(mktemp -d); cp "$IMG/a.jpg" "$DOCS/p.png"
+echo "<?php return ['early_access_phones' => ['8637554387'], 'storage_dir' => '$STORE', 'legacy_api' => 'http://127.0.0.1:$LPORT/',
+  'driver_docs_dir' => '$DOCS', 'aws' => ['key' => 'TESTKEY', 'secret' => 'x', 'region' => 'ap-south-1', 'endpoint' => 'http://127.0.0.1:$APORT/']];" > "$CFG"
+mysql -uroot $DB -e "DELETE FROM app_checklist; DELETE FROM app_odometer; DELETE FROM app_face;
+  UPDATE driver_details SET driver_photo='https://www.wizzride.com/app/api/driverDocs/p.png', driver_license='https://evil.example/../../p.png'"
+sel() { form /checklist/selfie -F faces=1 -F photo=@$IMG/$1 "${@:2}"; }
+calls() { wc -l < "$ALOG" | tr -d ' '; }
+expect "$(sel b.jpg)" FACE_MISMATCH "first selfie must match the profile photo"
+expect "$(calls)" 1 "only our own driverDocs file is compared (licence link from elsewhere ignored)"
+expect "$(ls "$STORE"/*/ | grep -c selfie)" 0 "a refused selfie is not kept"
+S=$(sel a.jpg)
 expect "$S" '"selfie_match":"new"' "matching first selfie becomes the reference"
-expect "$S" '"face_refs":\[\]' "no profile photos needed once enrolled"
-expect "$(mysql -uroot -N $DB -e "SELECT CONCAT(source,':',score) FROM app_face")" "profile:0.9" "reference stored with its profile score"
+expect "$(mysql -uroot -N $DB -e "SELECT CONCAT(source,':',score) FROM app_face")" "profile:0.995" "reference stored with its profile score"
 mysql -uroot $DB -e "UPDATE app_checklist SET day = day - INTERVAL 1 DAY"
-expect "$(sel -F "embedding=$FC")" FACE_MISMATCH "another face is stopped once"
-expect "$(sel -F "embedding=$FC" -F accept=1)" '"selfie_match":"unverified"' "then allowed as unverified"
+expect "$(sel b.jpg)" FACE_MISMATCH "another face is stopped once"
+expect "$(sel b.jpg -F accept=1)" '"selfie_match":"unverified"' "then allowed as unverified"
 expect "$(grep -c sendemail "$STATE")" 0 "no alert after one failure"
 mysql -uroot $DB -e "UPDATE app_checklist SET day = day - INTERVAL 1 DAY ORDER BY day"
-sel -F "embedding=$FC" -F accept=1 >/dev/null
+sel b.jpg -F accept=1 >/dev/null
 expect "$(grep -o 'not verified twice' "$STATE" | wc -l)" 1 "alert after 2 unverified in a row"
-sel -F "embedding=$FC" -F accept=1 >/dev/null
+sel b.jpg -F accept=1 >/dev/null
 expect "$(grep -o 'not verified twice' "$STATE" | wc -l)" 1 "retake the same day does not alert again"
-expect "$(sel -F "embedding=$FA")" '"selfie_match":"ok"' "same face matches the reference later"
-expect "$(mysql -uroot -N $DB -e "SELECT COUNT(*) FROM app_checklist WHERE selfie_embedding IS NOT NULL")" 2 "only matched selfies keep their embedding"
+: > "$ALOG"
+expect "$(sel a.jpg)" '"selfie_match":"ok"' "same face matches the reference later"
+expect "$(calls)" 1 "stops paying once matched"
+echo "<?php return ['early_access_phones' => ['8637554387'], 'storage_dir' => '$STORE', 'legacy_api' => 'http://127.0.0.1:$LPORT/', 'driver_docs_dir' => '$DOCS'];" > "$CFG"
+expect "$(sel b.jpg)" '"selfie_match":"unchecked"' "AWS not set up: saved unchecked, never blocks"
 echo "checklist http test: all checks passed"
