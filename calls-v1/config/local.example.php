@@ -18,5 +18,8 @@ return [
         'api_token' => '',
         'subdomain' => 'api.exotel.com',
         'sender' => 'WZRIDE',
+        'caller_id' => '', // the ExoPhone both sides see on masked calls, e.g. 03366XXXXXX
     ],
+    // Old API the new modules call for trips (default shown)
+    // 'legacy_api' => 'https://www.wizzride.com/app/api/getSrcDestPickDrop.php',
 ];

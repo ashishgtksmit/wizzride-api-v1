@@ -26,7 +26,21 @@ Don't upload `tests/`, `docs/`, `migrations/`, `.gitignore` or `config/local.exa
 
 After uploading, tell Claude. Claude runs the checks (health pages, OTP to 8637554387, login).
 
+## Upload 2 — item 4 (trips + passengers)
+
+**SQL** — none.
+
+**Files to upload**
+
+    calls-v1/src/Auth.php                    ← logout fix (if not uploaded yet)
+    calls-v1/config/local.production.php     ← now has the ExoPhone for masked calls
+    captain-v1/index.php
+    captain-v1/src/Trips.php
+
+Don't upload `captain-v1/tests/`.
+
 ## Local tests (Claude)
 
     php calls-v1/tests/run.php
     bash calls-v1/tests/auth_http_test.sh <structure dump .sql>   # throwaway local MariaDB only
+    bash captain-v1/tests/trips_http_test.sh <structure dump .sql>  # fake old API, throwaway DB
