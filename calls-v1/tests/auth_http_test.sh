@@ -44,7 +44,7 @@ T2=$(post /auth/driver/verify "{\"phone\":\"8637554387\",\"otp\":\"$CODE2\",\"de
 expect "$(get /auth/me "$T1")" SESSION_ENDED "second phone signs out the first"
 expect "$(get /auth/me "$T2")" '"success":true' "second phone works"
 expect "$(post /auth/logout '{}' "$T2")" logged_out "logout"
-expect "$(get /auth/me "$T2")" SESSION_ENDED "token dead after logout"
+expect "$(get /auth/me "$T2")" UNAUTHENTICATED "token dead after logout"
 mysql -uroot $DB -e "UPDATE driver_details SET driver_Status='INACTIVE' WHERE driver_contact='8637554387'"
 expect "$(post /auth/driver/otp '{"phone":"8637554387"}')" NOT_A_DRIVER "deactivated driver can't log in"
 mysql -uroot $DB < "$HERE/migrations/2026_12_03_001_auth.undo.sql"

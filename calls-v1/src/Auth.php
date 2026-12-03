@@ -222,6 +222,6 @@ function app_driver_me(): void
 function app_logout(): void
 {
     app_require_driver();
-    app_query('UPDATE app_sessions SET revoked_at = NOW() WHERE token_hash = ?', 's', [hash('sha256', app_bearer_token())]);
+    app_query('DELETE FROM app_sessions WHERE token_hash = ?', 's', [hash('sha256', app_bearer_token())]); // gone, so the next call says "Please log in"
     Response::success(['logged_out' => true]);
 }
