@@ -16,7 +16,7 @@ function check(bool $ok, string $what): void
 }
 
 $tmp = tempnam(sys_get_temp_dir(), 'cfg');
-file_put_contents($tmp, "<?php return ['flags' => ['captain_app' => true], 'test_driver_ids' => [7]];");
+file_put_contents($tmp, "<?php return ['flags' => ['captain_app' => true], 'early_access_driver_ids' => [7]];");
 putenv('APP_API_CONFIG=' . $tmp);
 
 require __DIR__ . '/../src/Core.php';
@@ -31,7 +31,7 @@ check(app_match_path('/', '/') === [], 'root matches');
 // Config: local file overrides defaults, unknown flags stay off
 check(app_flag('captain_app') === true, 'flag from local config');
 check(app_flag('does_not_exist') === false, 'unknown flag is off');
-check(app_config()['test_driver_ids'] === [7], 'test driver ids from local config');
+check(app_config()['early_access_driver_ids'] === [7], 'test driver ids from local config');
 
 // Credentials come from dbcon.php's constructor line, never copied
 $parsed = ss_v2_parse_mysqli_constructor('<?php $mysqli_dbtest = new mysqli("h", "u", "p", "' . APP_MAIN_DB . '");');

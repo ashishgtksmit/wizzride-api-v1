@@ -11,14 +11,12 @@ Nothing in the old API is edited.
 
 ## Item 1 (foundation), first upload
 
-1. **Database backup.** phpMyAdmin → `wizzride_wizzrnb5_dbtest` → Export (quick, SQL). Keep the file.
-2. **Migration.** phpMyAdmin → `wizzride_wizzrnb5_dbtest` → SQL → paste
-   `calls-v1/migrations/2026_12_03_001_app_test_entities.sql` → Go. It only creates the table `app_test_entities`.
-   (Undo: `…001_app_test_entities.undo.sql`.)
-3. **Upload** `calls-v1/` and `captain-v1/` into `app/api/`. Don't upload `tests/`, `docs/`, `migrations/` or `.git`.
-4. **Config.** On the server, copy `calls-v1/config/local.example.php` to `calls-v1/config/local.production.php`.
-   Leave every flag `false` for now.
-5. **Check.** Open in a browser:
+No database changes in this item.
+
+1. **Upload** `calls-v1/` and `captain-v1/` into `app/api/`. Don't upload `tests/`, `docs/` or `.git`.
+2. **Config.** On the server, copy `calls-v1/config/local.example.php` to `calls-v1/config/local.production.php`.
+   Leave `captain_app` as `false`.
+3. **Check.** Open in a browser:
    - https://wizzride.com/app/api/calls-v1/health
    - https://wizzride.com/app/api/captain-v1/health
 

@@ -9,6 +9,6 @@ return [
     'flags' => [
         'captain_app' => false, // true = the new driver app API is open to every driver
     ],
-    // driver_id values that can use the new app while captain_app is false (TEST- accounts)
-    'test_driver_ids' => [],
+    // Real driver_id values that can use the new app before launch (while captain_app is false)
+    'early_access_driver_ids' => [],
 ];
