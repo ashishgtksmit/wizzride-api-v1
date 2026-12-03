@@ -34,6 +34,31 @@ No database changes in this item.
 
    The phone is already in `early_access_phones` in the config file from step 2.
 
+## Item 2 (driver login with OTP)
+
+1. **Backup** `wizzride_wizzrnb5_dbtest` (phpMyAdmin → Export → Quick → SQL).
+2. **Migration.** phpMyAdmin → `wizzride_wizzrnb5_dbtest` → SQL → paste
+   `calls-v1/migrations/2026_12_03_001_auth.sql` → Go. Creates `app_otp` and `app_sessions` only.
+   (Undo: `2026_12_03_001_auth.undo.sql`.)
+3. **Exotel keys.** In `calls-v1/config/local.production.php` on the server, add the `exotel` block from
+   `local.example.php` and fill `sid`, `api_key`, `api_token` with the same values the old `sendExotelSms`
+   in `functions.php` uses.
+4. **Upload** `calls-v1/index.php` and `calls-v1/src/Auth.php`.
+5. **Check from a terminal on your Mac** (sends a real OTP SMS to 8637554387):
+
+       curl -s -X POST https://wizzride.com/app/api/calls-v1/auth/driver/otp -H 'Content-Type: application/json' -d '{"phone":"8637554387"}'
+
+   Expect `"success":true` and an SMS. Then, with the code from the SMS:
+
+       curl -s -X POST https://wizzride.com/app/api/calls-v1/auth/driver/verify -H 'Content-Type: application/json' -d '{"phone":"8637554387","otp":"<CODE>","device_id":"mac-test"}'
+
+   Expect a `token`. Then check the token works (this relies on the `Authorization` pass-through
+   already in `app/api/.htaccess`):
+
+       curl -s https://wizzride.com/app/api/calls-v1/auth/me -H 'Authorization: Bearer <TOKEN>'
+
+   `SMS_FAILED` = the Exotel values in step 3 are missing or wrong.
+
 ## Every later upload
 
 - Run any new file in `migrations/` first (backup before), in date order.
@@ -43,3 +68,4 @@ No database changes in this item.
 ## Local tests
 
     php calls-v1/tests/run.php
+    bash calls-v1/tests/auth_http_test.sh <structure dump .sql>   # throwaway local MariaDB only

@@ -11,4 +11,12 @@ return [
     ],
     // Driver phone numbers (driver_details.driver_contact) that can use the new app before launch
     'early_access_phones' => ['8637554387'],
+    // Exotel (same account as the old sendExotelSms in functions.php — copy the values from there)
+    'exotel' => [
+        'sid' => '',
+        'api_key' => '',
+        'api_token' => '',
+        'subdomain' => 'api.exotel.com',
+        'sender' => 'WZRIDE',
+    ],
 ];
