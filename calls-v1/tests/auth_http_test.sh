@@ -15,7 +15,7 @@ mysql -uroot $DB < "$HERE/migrations/2026_12_03_001_auth.sql"
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES
   ('ASHISH','MITTAL','8637554387','ACTIVE'), ('OTHER','DRIVER','9876543210','ACTIVE'), ('OLD','DRIVER','9000000000','INACTIVE');"
 printf '<?php\n$mysqli_dbtest = new mysqli("localhost", "t", "t", "%s");\n' $DB > "$ROOT/dbcon.php"
-echo "<?php return ['early_access_phones' => ['8637554387']];" > "$CFG"
+echo "<?php return ['early_access_phones' => ['8637554387'], 'view_only_logins' => ['9876543210' => '8637554387']];" > "$CFG"
 
 APP_API_CONFIG="$CFG" APP_API_SMS_LOG="$SMS" php -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
 trap 'kill $PID 2>/dev/null; rm -f "$SMS" "$CFG" "$ROOT/dbcon.php"' EXIT; sleep 1
@@ -26,7 +26,12 @@ expect() { echo "$1" | grep -q "$2" || fail "$3 — got: $1"; }
 
 expect "$(post /auth/driver/otp '{"phone":"123"}')" INVALID_PHONE "bad phone rejected"
 expect "$(post /auth/driver/otp '{"phone":"9000000000"}')" NOT_A_DRIVER "inactive driver rejected"
-expect "$(post /auth/driver/otp '{"phone":"9876543210"}')" NOT_YET_AVAILABLE "driver without early access rejected"
+expect "$(post /auth/driver/otp '{"phone":"9123456789"}')" NOT_A_DRIVER "unknown number rejected"
+expect "$(post /auth/driver/otp '{"phone":"9876543210"}')" '"success":true' "view-only login: OTP accepted"
+expect "$(grep -c '^9876543210 ' "$SMS")" 0 "view-only login: the driver gets no SMS"
+VCODE=$(grep -o '^8637554387 [0-9]\{6\}' "$SMS" | tail -1 | cut -d' ' -f2); [ -n "$VCODE" ] || fail "view-only OTP goes to the configured phone"
+expect "$(post /auth/driver/verify "{\"phone\":\"9876543210\",\"otp\":\"$VCODE\",\"device_id\":\"V\"}")" '"token"' "view-only login works with that OTP"
+: > "$SMS"
 expect "$(post /auth/driver/otp '{"phone":"+91 86375 54387"}')" '"success":true' "OTP sent"
 CODE=$(grep -o '^8637554387 [0-9]\{6\}' "$SMS" | tail -1 | cut -d' ' -f2); [ -n "$CODE" ] || fail "SMS not written"
 expect "$(post /auth/driver/otp '{"phone":"8637554387"}')" TOO_SOON "cooldown"
@@ -36,7 +41,7 @@ expect "$R" '"token"' "login works"; T1=$(echo "$R" | sed -E 's/.*"token":"([a-f
 expect "$(post /auth/driver/verify "{\"phone\":\"8637554387\",\"otp\":\"$CODE\",\"device_id\":\"phone-A\"}")" OTP_EXPIRED "OTP is single use"
 expect "$(get /auth/me "$T1")" '"first_name":"Ashish"' "me works"
 expect "$(get /auth/me)" UNAUTHENTICATED "no token"
-expect "$(mysql -uroot -N $DB -e 'SELECT COUNT(*) FROM app_sessions')" 1 "one session"
+expect "$(mysql -uroot -N $DB -e 'SELECT COUNT(*) FROM app_sessions s JOIN driver_details d ON d.driver_id = s.user_id WHERE d.driver_contact = "8637554387"')" 1 "one session"
 mysql -uroot $DB -e "UPDATE app_otp SET last_sent_at = NOW() - INTERVAL 2 MINUTE"
 post /auth/driver/otp '{"phone":"8637554387"}' >/dev/null
 CODE2=$(grep -o '^8637554387 [0-9]\{6\}' "$SMS" | tail -1 | cut -d' ' -f2)

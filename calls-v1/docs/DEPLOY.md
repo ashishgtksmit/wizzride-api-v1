@@ -78,3 +78,10 @@ Do Upload 4 first if it is not done yet. Take a DB backup, then:
 
 Run the SQL **before** uploading the file (the new code reads `app_face`).
 Optional config (`local.production.php`): `'face_threshold' => 0.40`, `'face_alert_email' => '...'`.
+
+## Upload 6 — view-only test login (no SQL)
+
+Lets Ashish open a real driver's app (Kumar B, 9679611640) with the OTP sent to 8637554387.
+That login can only look: board, drop, no-show, call, selfie, vehicle check and odometer answer VIEW_ONLY.
+Files: `calls-v1/src/Auth.php`, `calls-v1/config/local.production.php`, `captain-v1/index.php`.
+Remove the number from `view_only_logins` in the config to switch it off.

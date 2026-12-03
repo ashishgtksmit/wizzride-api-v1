@@ -118,4 +118,8 @@ mysql -uroot $SS -e "DROP TABLE ss_private_ops_assignments"
 T=$(get /trips/today)
 expect "$T" '"key":"wizzshare"' "a missing sightseeing table doesn't break WizzShare"
 expect "$T" '"unavailable":\["sightseeing"\]' "and the response says sightseeing could not be read"
+echo "<?php return ['early_access_phones' => [], 'legacy_api' => 'http://127.0.0.1:$LPORT/', 'view_only_logins' => ['8637554387' => '9999999999']];" > "$CFG"
+expect "$(get /trips/today)" '"key":"wizzshare"' "view-only test login sees the trips"
+expect "$(post /trips/board '{"pnr":"AB1234"}')" VIEW_ONLY "view-only test login can't board"
+expect "$(post /trips/call '{"pnr":"AB1234"}')" VIEW_ONLY "view-only test login can't call passengers"
 echo "trips http test: all checks passed"

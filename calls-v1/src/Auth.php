@@ -32,7 +32,18 @@ function app_normalize_phone(string $raw): ?string
 
 function app_has_early_access(string $phone): bool
 {
-    return app_flag('captain_app') || in_array($phone, (array) app_config()['early_access_phones'], true);
+    return app_flag('captain_app') || in_array($phone, (array) app_config()['early_access_phones'], true)
+        || app_view_only_otp_phone($phone) !== null;
+}
+
+/**
+ * Config view_only_logins = [driver phone => phone that receives the OTP]: lets Ashish open a real driver's
+ * app to check their trips, with the OTP on his own phone. Such logins can't change anything (captain-v1).
+ */
+function app_view_only_otp_phone(string $phone): ?string
+{
+    $to = ((array) (app_config()['view_only_logins'] ?? []))[$phone] ?? null;
+    return $to === null ? null : app_normalize_phone((string) $to);
 }
 
 /** @return array<string, mixed>|null */
@@ -120,7 +131,7 @@ function app_driver_request_otp(): void
         [$phone, password_hash($code, PASSWORD_DEFAULT), time() + APP_OTP_TTL, $today, $sentToday + 1]
     );
     try {
-        app_send_otp_sms($phone, $code);
+        app_send_otp_sms(app_view_only_otp_phone($phone) ?? $phone, $code);
     } catch (Throwable $e) {
         error_log('calls-v1 OTP SMS failed: ' . $e->getMessage());
         Response::error('SMS_FAILED', 'Could not send the OTP right now. Please try again.', 502);

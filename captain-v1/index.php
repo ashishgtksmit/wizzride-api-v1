@@ -12,16 +12,28 @@ require_once __DIR__ . '/../calls-v1/src/Auth.php';
 require_once __DIR__ . '/src/Trips.php';
 require_once __DIR__ . '/src/Checklist.php';
 
+/** Wraps a handler that changes data: refused for view-only test logins (config view_only_logins). */
+function cap_write(callable $handler): Closure
+{
+    return static function (array $params) use ($handler): void {
+        $phone = app_normalize_phone((string) app_require_driver()['driver_contact']);
+        if ($phone !== null && app_view_only_otp_phone($phone) !== null) {
+            Response::error('VIEW_ONLY', 'This is a view-only test login. Nothing was changed.', 403);
+        }
+        $handler($params);
+    };
+}
+
 app_run('captain-v1', [
     ['GET', '/health', app_health('captain-v1')],
     ['GET', '/trips/today', 'cap_trips_today'],
-    ['POST', '/trips/board', 'cap_trips_board'],
-    ['POST', '/trips/drop', 'cap_trips_drop'],
-    ['POST', '/trips/no-show', 'cap_trips_no_show'],
-    ['POST', '/trips/call', 'cap_trips_call'],
+    ['POST', '/trips/board', cap_write('cap_trips_board')],
+    ['POST', '/trips/drop', cap_write('cap_trips_drop')],
+    ['POST', '/trips/no-show', cap_write('cap_trips_no_show')],
+    ['POST', '/trips/call', cap_write('cap_trips_call')],
     ['GET', '/checklist/today', 'cap_checklist_today'],
-    ['POST', '/checklist/selfie', 'cap_checklist_selfie'],
-    ['POST', '/checklist/vehicle', 'cap_checklist_vehicle'],
-    ['POST', '/checklist/skip', 'cap_checklist_skip'],
-    ['POST', '/odometer', 'cap_odometer'],
+    ['POST', '/checklist/selfie', cap_write('cap_checklist_selfie')],
+    ['POST', '/checklist/vehicle', cap_write('cap_checklist_vehicle')],
+    ['POST', '/checklist/skip', cap_write('cap_checklist_skip')],
+    ['POST', '/odometer', cap_write('cap_odometer')],
 ]);
