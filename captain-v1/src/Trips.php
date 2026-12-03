@@ -167,8 +167,8 @@ function cap_sightseeing(array $driver): array
     return array_values($trips);
 }
 
-/** All of today's trips. A source that fails (e.g. a table not there yet) is skipped, not fatal. */
-function cap_trips(array $driver): array
+/** All of today's trips. A source that fails (e.g. a table not there yet) is skipped and named in $unavailable. */
+function cap_trips(array $driver, array &$unavailable = []): array
 {
     $trips = [];
     foreach (['cap_wizzshare', 'cap_wizzblack', 'cap_sightseeing'] as $source) {
@@ -176,6 +176,7 @@ function cap_trips(array $driver): array
             array_push($trips, ...$source($driver));
         } catch (Throwable $e) {
             error_log("captain-v1 $source failed: " . $e->getMessage());
+            $unavailable[] = substr($source, 4);
             if ($source === 'cap_wizzshare') {
                 throw $e; // the main product: surface it
             }
@@ -239,11 +240,12 @@ function cap_ist_stamp(): string
 /** GET /trips/today */
 function cap_trips_today(): void
 {
+    $unavailable = [];
     $trips = array_map(static function (array $t) {
         $t['passengers'] = array_map('cap_public', $t['passengers']);
         return $t;
-    }, cap_trips(app_require_driver()));
-    Response::success(['trips' => $trips]);
+    }, cap_trips(app_require_driver(), $unavailable));
+    Response::success(['trips' => $trips, 'unavailable' => $unavailable]); // e.g. ["wizzblack"] if that DB could not be read
 }
 
 /** POST /trips/board {pnr} — pnr may be the raw QR text */
