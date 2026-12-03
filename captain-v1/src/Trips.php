@@ -255,6 +255,9 @@ function cap_trips_board(): void
     if ($p['status'] !== 'waiting') {
         Response::success(['passenger' => cap_public($p)]); // already boarded: fine, nothing to do
     }
+    if (!cap_checklist_ready($driver)) {
+        Response::error('CHECKLIST_PENDING', 'Finish today’s start checklist before boarding passengers.', 409);
+    }
     if ($p['type'] === 'wizzshare') {
         $r = cap_legacy('updateboadringstatus', ['PNR' => $p['pnr'], 'status' => 'BOARDED', 'driverID' => cap_driver_phone($driver)]);
         if ($r !== 'UPDATED') {

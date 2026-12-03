@@ -11,6 +11,8 @@ mysql -uroot -e "DROP DATABASE IF EXISTS $DB; CREATE DATABASE $DB; CREATE USER I
 awk '/CREATE TABLE `driver_details`/,/;$/' "$SCHEMA" | mysql -uroot $DB
 awk '/ALTER TABLE `driver_details`/,/;$/' "$SCHEMA" | mysql -uroot $DB
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_001_auth.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_004_checklist.sql"
+for t in car_details daily_vehicle_mileage; do awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB; done
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE');"
 mysql -uroot $DB -e "INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
   SELECT SHA2('$TOK',256), 'driver', driver_id, 'A', NOW(), NOW(), NOW() + INTERVAL 1 DAY FROM driver_details;"
@@ -70,6 +72,8 @@ expect "$(grep -c '"driverID":"8637554387"' "$STATE")" 1 "old page asked with th
 
 expect "$(post /trips/drop '{"pnr":"AB1234","rating":5}')" NOT_BOARDED "can't drop before boarding"
 expect "$(post /trips/board '{"pnr":"ZZ9999"}')" NOT_ON_YOUR_TRIP "other tickets refused"
+expect "$(post /trips/board '{"pnr":"AB1234"}')" CHECKLIST_PENDING "no boarding before the start checklist"
+echo "<?php return ['early_access_phones' => ['8637554387'], 'legacy_api' => 'http://127.0.0.1:$LPORT/', 'flags' => ['checklist_required' => false]];" > "$CFG"
 expect "$(post /trips/board '{"pnr":"http://ab1234.wizzride.com"}')" '"status":"boarded"' "QR scan boards"
 expect "$(get /trips/today)" '"key":"wizzshare","type":"wizzshare","title":"SLG-GTK","from":"Njp","to":"Gangtok","departure":"07:30 AM","total":2,"boarded":1' "boarded count"
 expect "$(post /trips/no-show '{"pnr":"AB1234"}')" ALREADY_BOARDED "no-show only before boarding"

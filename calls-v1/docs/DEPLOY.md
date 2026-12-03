@@ -49,8 +49,22 @@ Don't upload `captain-v1/tests/`.
     calls-v1/config/local.production.php     ← now has the ExoPhone 08069451660
     captain-v1/src/Trips.php
 
+## Upload 4 — item 5 (start checklist + odometer)
+
+**SQL** (take a DB backup first)
+
+    calls-v1/migrations/2026_12_03_004_checklist.sql      (undo: 2026_12_03_004_checklist.undo.sql)
+
+**Files to upload**
+
+    captain-v1/index.php
+    captain-v1/src/Trips.php
+    captain-v1/src/Checklist.php
+    captain-v1/storage/.htaccess        ← new folder; photos are saved here (the server needs write access)
+
 ## Local tests (Claude)
 
     php calls-v1/tests/run.php
     bash calls-v1/tests/auth_http_test.sh <structure dump .sql>   # throwaway local MariaDB only
     bash captain-v1/tests/trips_http_test.sh <structure dump .sql>  # fake old API, throwaway DB
+    bash captain-v1/tests/checklist_http_test.sh <structure dump .sql>
