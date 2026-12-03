@@ -1,0 +1,5 @@
+# Git here tracks ONLY the new modules. Old API files (with passwords) are never tracked.
+/*
+!/.gitignore
+!/calls-v1/
+!/captain-v1/
