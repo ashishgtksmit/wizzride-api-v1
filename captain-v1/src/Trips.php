@@ -1,12 +1,17 @@
 <?php
 
 /**
- * Today's trip and passengers for the new driver app (WizzShare).
+ * Today's trips and passengers for the new driver app: WizzShare, WizzBlack and sightseeing.
  *
- * Hybrid: the old live pages do the real work, so all their rules stay exactly as they are
- * (trip shows 90 min before departure, next trip locked until the last one is rated,
- * Firebase live status, change log). This file only checks the token, checks the PNR is
- * on THIS driver's list, and never sends passenger phone numbers to the app.
+ * WizzShare (hybrid): the old live pages do the real work, so their rules stay exactly as they are
+ * (trip shows 90 min before departure, next trip locked until the last one is rated, Firebase live
+ * status, change log).
+ * WizzBlack: read from the fullbooking DB (booking_details.drivernumber); board/drop set the same
+ * boardingTime/dropTime columns the admin panel sets.
+ * Sightseeing: read from sightseeing-v2 ops assignments (driver_id); view and call only for now.
+ *
+ * Every action checks the ticket is on THIS driver's list. Passenger phone numbers never leave
+ * the server.
  */
 
 declare(strict_types=1);
@@ -37,48 +42,167 @@ function cap_legacy(string $page, array $data)
     return json_decode((string) $body, true);
 }
 
-/** The driver's 10-digit number, as the old tables store it in pdf_details.DRIVER_CONTACT. */
+/** The driver's 10-digit number, as the old tables store it. */
 function cap_driver_phone(array $driver): string
 {
     return (string) app_normalize_phone((string) $driver['driver_contact']);
 }
 
-/** Old rows for the driver's current trip (the old page decides which trip that is). */
-function cap_rows(array $driver): array
+function cap_now(): DateTimeImmutable
+{
+    return new DateTimeImmutable('now', new DateTimeZone('Asia/Kolkata'));
+}
+
+/** Seconds since midnight for "07:30 AM", "07:30:00", "19:30" …; null if unreadable. */
+function cap_seconds(string $time): ?int
+{
+    $ts = strtotime('1970-01-01 ' . trim($time) . ' UTC');
+    return $ts === false || trim($time) === '' ? null : $ts;
+}
+
+/** "07:30 AM" from any time string the old tables use. */
+function cap_time_label(string $time): string
+{
+    $s = cap_seconds($time);
+    return $s === null ? trim($time) : gmdate('h:i A', $s);
+}
+
+/**
+ * One passenger (internal: includes the phone numbers, which cap_public() removes).
+ * status: waiting | boarded | dropped
+ */
+function cap_p(string $type, string $pnr, string $name, string $seat, string $pickup, string $drop, string $time, string $status, $rating, ?string $phone, ?string $alt): array
+{
+    return [
+        'type' => $type, 'pnr' => $pnr, 'name' => ucwords(strtolower(trim($name))), 'seat' => $seat,
+        'pickup' => ucwords(strtolower(trim($pickup))), 'drop' => ucwords(strtolower(trim($drop))),
+        'time' => cap_time_label($time), 'status' => $status,
+        'rating' => is_numeric($rating) ? round((float) $rating, 1) : null,
+        '_phone' => $phone, '_alt' => $alt,
+    ];
+}
+
+/** What the app may see. No phone numbers, ever. */
+function cap_public(array $p): array
+{
+    return array_filter($p, static fn ($k) => $k[0] !== '_', ARRAY_FILTER_USE_KEY);
+}
+
+/** @return list<array> WizzShare: the old page decides which trip is current. */
+function cap_wizzshare(array $driver): array
 {
     $rows = cap_legacy('fetchpassengerlist', ['driverID' => cap_driver_phone($driver)]);
-    return is_array($rows) ? array_values(array_filter($rows, 'is_array')) : [];
-}
-
-function cap_status(array $row): string
-{
-    if (($row['CUSTOMERREVIEW'] ?? '') === 'Y') {
-        return 'dropped';
+    $rows = is_array($rows) ? array_values(array_filter($rows, 'is_array')) : [];
+    if ($rows === []) {
+        return [];
     }
-    return strtoupper((string) ($row['BOARDINGSTATUS'] ?? '')) === 'BOARDED' ? 'boarded' : 'waiting';
+    $ps = [];
+    foreach ($rows as $r) {
+        $status = ($r['CUSTOMERREVIEW'] ?? '') === 'Y' ? 'dropped'
+            : (strtoupper((string) ($r['BOARDINGSTATUS'] ?? '')) === 'BOARDED' ? 'boarded' : 'waiting');
+        $ps[] = cap_p('wizzshare', (string) $r['PNR'], (string) ($r['PASSENGERNAME'] ?? ''), (string) ($r['SEATNO'] ?? ''),
+            (string) ($r['PICKUPLOC'] ?? ''), (string) ($r['DROPLOC'] ?? ''), (string) ($r['DEPARTURETIME'] ?? ''), $status,
+            $r['CUSTOMERRATING'] ?? null, $r['PASSENGERNUM'] ?? null, $r['PASSENGERALTNUM'] ?? null);
+    }
+    return [['key' => 'wizzshare', 'type' => 'wizzshare', 'title' => trim((string) ($rows[0]['ROUTENAME'] ?? '')), 'passengers' => $ps]];
 }
 
-/** What the app may see about one passenger. No phone numbers, ever. */
-function cap_passenger(array $row): array
+/** @return list<array> WizzBlack bookings for today with this driver's number on them. */
+function cap_wizzblack(array $driver): array
 {
-    $rating = $row['CUSTOMERRATING'] ?? null;
-    return [
-        'pnr' => (string) $row['PNR'],
-        'name' => trim((string) ($row['PASSENGERNAME'] ?? '')),
-        'seat' => (string) ($row['SEATNO'] ?? ''),
-        'pickup' => trim((string) ($row['PICKUPLOC'] ?? '')),
-        'drop' => trim((string) ($row['DROPLOC'] ?? '')),
-        'time' => trim((string) ($row['DEPARTURETIME'] ?? '')),
-        'status' => cap_status($row),
-        'rating' => is_numeric($rating) ? round((float) $rating, 1) : null,
-    ];
+    $rows = app_query(
+        "SELECT PNR, DEPARTURE_TIME, SOURCE, HOTEL_LANDMARK, DESTINATION, DROP_LANDMARK, CAR_TYPE, PASSENGER_NAME,
+                PASSENGER_NUMBER, PASSENGER_ALT_NUMBER, NOOFADULTS, NOOFKIDS, boardingTime, dropTime
+         FROM booking_details
+         WHERE RIGHT(REPLACE(REPLACE(drivernumber, ' ', ''), '-', ''), 10) = ?
+           AND TRAVEL_DATE = ? AND STATUS NOT LIKE 'CANCEL%'",
+        'ss',
+        [cap_driver_phone($driver), cap_now()->format('Y-m-d')],
+        app_fb_db()
+    );
+    $trips = [];
+    foreach ($rows as $r) {
+        $status = !empty($r['dropTime']) ? 'dropped' : (!empty($r['boardingTime']) ? 'boarded' : 'waiting');
+        $seats = (int) $r['NOOFADULTS'] + (int) $r['NOOFKIDS'];
+        $from = trim((string) ($r['HOTEL_LANDMARK'] ?: $r['SOURCE']));
+        $to = trim((string) ($r['DROP_LANDMARK'] ?: $r['DESTINATION']));
+        $trips[] = ['key' => 'wizzblack:' . $r['PNR'], 'type' => 'wizzblack', 'title' => trim((string) $r['CAR_TYPE']),
+            'from' => ucwords(strtolower(trim((string) $r['SOURCE']))), 'to' => ucwords(strtolower(trim((string) $r['DESTINATION']))),
+            'passengers' => [cap_p('wizzblack', (string) $r['PNR'], (string) $r['PASSENGER_NAME'], $seats > 0 ? (string) $seats : '',
+                $from, $to, (string) $r['DEPARTURE_TIME'], $status, null, $r['PASSENGER_NUMBER'], $r['PASSENGER_ALT_NUMBER'])]];
+    }
+    return $trips;
+}
+
+/** @return list<array> Sightseeing: shared departures and private bookings assigned to this driver today. */
+function cap_sightseeing(array $driver): array
+{
+    $today = cap_now()->format('Y-m-d');
+    $db = ss_v2_db();
+    $cols = "b.booking_id, b.booking_reference, b.package_title, b.mode, b.seat_count, b.pickup_name, b.first_name, b.last_name,
+             b.primary_phone, b.alternate_phone, COALESCE(b.confirmed_pickup_time, b.start_time) AS pickup_time";
+    $shared = app_query(
+        "SELECT a.departure_id, $cols FROM ss_shared_ops_assignments a
+         JOIN ss_departures d ON d.departure_id = a.departure_id
+         JOIN ss_bookings b ON b.departure_id = a.departure_id AND b.booking_status = 'CONFIRMED'
+         WHERE a.driver_id = ? AND a.assignment_status = 'ACTIVE' AND d.travel_date = ?
+         ORDER BY pickup_time",
+        'is', [(int) $driver['driver_id'], $today], $db
+    ); // shortcut: a departure with 2+ vehicles shows every booking to each driver, until bookings are split per vehicle
+    $private = app_query(
+        "SELECT NULL AS departure_id, $cols FROM ss_private_ops_assignments a
+         JOIN ss_bookings b ON b.booking_id = a.booking_id AND b.booking_status = 'CONFIRMED'
+         WHERE a.driver_id = ? AND a.assignment_status = 'ACTIVE'
+           AND ? BETWEEN b.travel_date AND COALESCE(b.travel_end_date, b.travel_date)",
+        'is', [(int) $driver['driver_id'], $today], $db
+    );
+    $trips = [];
+    foreach (array_merge($shared, $private) as $r) {
+        $key = $r['departure_id'] !== null ? 'sightseeing:d' . $r['departure_id'] : 'sightseeing:b' . $r['booking_id'];
+        $trips[$key] ??= ['key' => $key, 'type' => 'sightseeing', 'title' => trim((string) $r['package_title']), 'to' => trim((string) $r['package_title']), 'passengers' => []];
+        $trips[$key]['passengers'][] = cap_p('sightseeing', (string) $r['booking_reference'], $r['first_name'] . ' ' . $r['last_name'],
+            (string) $r['seat_count'], (string) $r['pickup_name'], (string) $r['package_title'], (string) $r['pickup_time'], 'waiting',
+            null, (string) $r['primary_phone'], $r['alternate_phone']);
+    }
+    return array_values($trips);
+}
+
+/** All of today's trips. A source that fails (e.g. a table not there yet) is skipped, not fatal. */
+function cap_trips(array $driver): array
+{
+    $trips = [];
+    foreach (['cap_wizzshare', 'cap_wizzblack', 'cap_sightseeing'] as $source) {
+        try {
+            array_push($trips, ...$source($driver));
+        } catch (Throwable $e) {
+            error_log("captain-v1 $source failed: " . $e->getMessage());
+            if ($source === 'cap_wizzshare') {
+                throw $e; // the main product: surface it
+            }
+        }
+    }
+    foreach ($trips as &$t) {
+        $ps = $t['passengers'];
+        usort($ps, static fn ($a, $b) => (cap_seconds($a['time']) ?? 0) <=> (cap_seconds($b['time']) ?? 0));
+        $count = static fn (array $s) => count(array_filter($ps, static fn ($p) => in_array($p['status'], $s, true)));
+        $t = [
+            'key' => $t['key'], 'type' => $t['type'], 'title' => $t['title'],
+            'from' => $t['from'] ?? $ps[0]['pickup'], 'to' => $t['to'] ?? $ps[0]['drop'], 'departure' => $ps[0]['time'],
+            'total' => count($ps), 'boarded' => $count(['boarded', 'dropped']), 'dropped' => $count(['dropped']),
+            'can_board' => $t['type'] !== 'sightseeing', // shortcut: sightseeing has no boarding status yet, add with the ops panel
+            'passengers' => $ps,
+        ];
+    }
+    unset($t);
+    usort($trips, static fn ($a, $b) => (cap_seconds($a['departure']) ?? 0) <=> (cap_seconds($b['departure']) ?? 0));
+    return $trips;
 }
 
 /** A PNR from a typed code or a scanned ticket QR (same rules as the old udpateShareBoardingStatus). */
 function cap_pnr_from_scan(string $raw): string
 {
     $raw = trim($raw);
-    if (strlen($raw) <= 6) {
+    if (strlen($raw) <= 7 || preg_match('/^[A-Za-z0-9-]{4,30}$/', $raw) === 1) {
         return strtoupper($raw);
     }
     $first = explode('.', $raw)[0];
@@ -88,105 +212,109 @@ function cap_pnr_from_scan(string $raw): string
     return strtoupper($first);
 }
 
-/** The driver's row for a PNR, or a 404. */
-function cap_find_row(array $driver, string $pnr): array
+/** [driver, passenger, body] for an action on one of this driver's passengers, or a 404. */
+function cap_require_passenger(): array
 {
-    foreach (cap_rows($driver) as $row) {
-        if (strcasecmp((string) $row['PNR'], $pnr) === 0) {
-            return $row;
+    $driver = app_require_driver();
+    $body = app_json_body();
+    $pnr = cap_pnr_from_scan((string) ($body['pnr'] ?? ''));
+    if (preg_match('/^[A-Z0-9-]{4,30}$/', $pnr) !== 1) {
+        Response::error('INVALID_INPUT', 'Ticket number is missing.', 422);
+    }
+    foreach (cap_trips($driver) as $t) {
+        foreach ($t['passengers'] as $p) {
+            if (strcasecmp($p['pnr'], $pnr) === 0) {
+                return [$driver, $p, $body];
+            }
         }
     }
     Response::error('NOT_ON_YOUR_TRIP', 'This ticket is not on your trip.', 404);
 }
 
-function cap_require_pnr(): array
+function cap_ist_stamp(): string
 {
-    $driver = app_require_driver();
-    $body = app_json_body();
-    $pnr = cap_pnr_from_scan((string) ($body['pnr'] ?? ''));
-    if (preg_match('/^[A-Z0-9]{4,12}$/', $pnr) !== 1) {
-        Response::error('INVALID_INPUT', 'Ticket number is missing.', 422);
-    }
-    return [$driver, cap_find_row($driver, $pnr), $body];
+    return cap_now()->format('Y-m-d H:i:s');
 }
 
 /** GET /trips/today */
 function cap_trips_today(): void
 {
-    $rows = cap_rows(app_require_driver());
-    $passengers = array_map('cap_passenger', $rows);
-    usort($passengers, static fn ($a, $b) => strtotime($a['time'] ?: '0:00') <=> strtotime($b['time'] ?: '0:00'));
-    $trip = null;
-    if ($rows !== []) {
-        $count = static fn (array $statuses) => count(array_filter($passengers, static fn ($p) => in_array($p['status'], $statuses, true)));
-        $trip = [
-            'type' => 'wizzshare',
-            'route' => trim((string) ($rows[0]['ROUTENAME'] ?? '')),
-            'from' => $passengers[0]['pickup'],
-            'to' => $passengers[0]['drop'],
-            'departure' => $passengers[0]['time'],
-            'total' => count($passengers),
-            'boarded' => $count(['boarded', 'dropped']),
-            'dropped' => $count(['dropped']),
-        ];
-    }
-    Response::success(['trip' => $trip, 'passengers' => $passengers]);
+    $trips = array_map(static function (array $t) {
+        $t['passengers'] = array_map('cap_public', $t['passengers']);
+        return $t;
+    }, cap_trips(app_require_driver()));
+    Response::success(['trips' => $trips]);
 }
 
 /** POST /trips/board {pnr} — pnr may be the raw QR text */
 function cap_trips_board(): void
 {
-    [$driver, $row] = cap_require_pnr();
-    if (cap_status($row) !== 'waiting') {
-        Response::success(['passenger' => cap_passenger($row)]); // already boarded: fine, nothing to do
+    [$driver, $p] = cap_require_passenger();
+    if ($p['status'] !== 'waiting') {
+        Response::success(['passenger' => cap_public($p)]); // already boarded: fine, nothing to do
     }
-    $r = cap_legacy('updateboadringstatus', ['PNR' => (string) $row['PNR'], 'status' => 'BOARDED', 'driverID' => cap_driver_phone($driver)]);
-    if ($r !== 'UPDATED') {
-        Response::error('NOT_UPDATED', 'Could not mark the passenger as boarded. Please try again.', 502);
+    if ($p['type'] === 'wizzshare') {
+        $r = cap_legacy('updateboadringstatus', ['PNR' => $p['pnr'], 'status' => 'BOARDED', 'driverID' => cap_driver_phone($driver)]);
+        if ($r !== 'UPDATED') {
+            Response::error('NOT_UPDATED', 'Could not mark the passenger as boarded. Please try again.', 502);
+        }
+    } elseif ($p['type'] === 'wizzblack') {
+        app_query('UPDATE booking_details SET boardingTime = ? WHERE PNR = ? AND (boardingTime IS NULL OR boardingTime = \'\')',
+            'ss', [cap_ist_stamp(), $p['pnr']], app_fb_db());
+    } else {
+        Response::error('NOT_SUPPORTED', 'Boarding is not used for this trip.', 409);
     }
-    $row['BOARDINGSTATUS'] = 'BOARDED';
-    Response::success(['passenger' => cap_passenger($row)]);
+    $p['status'] = 'boarded';
+    Response::success(['passenger' => cap_public($p)]);
 }
 
-/** POST /trips/drop {pnr, rating 1-5, comments} — in the old system the rating IS the drop */
+/** POST /trips/drop {pnr, rating 1-5, comments} — for WizzShare the rating IS the drop (old rule) */
 function cap_trips_drop(): void
 {
-    [, $row, $body] = cap_require_pnr();
-    $rating = (int) ($body['rating'] ?? 0);
-    $comments = trim(strip_tags((string) ($body['comments'] ?? '')));
-    if ($rating < 1 || $rating > 5 || mb_strlen($comments) > 300) {
-        Response::error('INVALID_INPUT', 'Give a rating from 1 to 5.', 422);
-    }
-    if (cap_status($row) === 'waiting') {
+    [, $p, $body] = cap_require_passenger();
+    if ($p['status'] === 'waiting') {
         Response::error('NOT_BOARDED', 'This passenger has not boarded yet.', 409);
     }
-    $r = cap_legacy('insertreviewandupdatedropstatus', ['PNR' => (string) $row['PNR'], 'rating' => (string) $rating, 'comments' => $comments]);
-    if ($r !== 'UPDATED' && $r !== 'ERROR_REVIEW_EXISTS') {
-        Response::error('NOT_UPDATED', 'Could not save the drop. Please try again.', 502);
+    if ($p['type'] === 'wizzshare') {
+        $rating = (int) ($body['rating'] ?? 0);
+        $comments = trim(strip_tags((string) ($body['comments'] ?? '')));
+        if ($rating < 1 || $rating > 5 || mb_strlen($comments) > 300) {
+            Response::error('INVALID_INPUT', 'Give a rating from 1 to 5.', 422);
+        }
+        $r = cap_legacy('insertreviewandupdatedropstatus', ['PNR' => $p['pnr'], 'rating' => (string) $rating, 'comments' => $comments]);
+        if ($r !== 'UPDATED' && $r !== 'ERROR_REVIEW_EXISTS') {
+            Response::error('NOT_UPDATED', 'Could not save the drop. Please try again.', 502);
+        }
+    } elseif ($p['type'] === 'wizzblack') {
+        app_query('UPDATE booking_details SET dropTime = ? WHERE PNR = ? AND (dropTime IS NULL OR dropTime = \'\')',
+            'ss', [cap_ist_stamp(), $p['pnr']], app_fb_db());
+    } else {
+        Response::error('NOT_SUPPORTED', 'Drop is not used for this trip.', 409);
     }
-    $row['CUSTOMERREVIEW'] = 'Y';
-    Response::success(['passenger' => cap_passenger($row)]);
+    $p['status'] = 'dropped';
+    Response::success(['passenger' => cap_public($p)]);
 }
 
 /** POST /trips/no-show {pnr} — tells customer support by email, like the old app */
 function cap_trips_no_show(): void
 {
-    [$driver, $row] = cap_require_pnr();
-    if (cap_status($row) !== 'waiting') {
+    [$driver, $p] = cap_require_passenger();
+    if ($p['status'] !== 'waiting') {
         Response::error('ALREADY_BOARDED', 'This passenger has already boarded.', 409);
     }
     $e = static fn ($v) => htmlspecialchars(trim((string) $v), ENT_QUOTES);
     $message = 'ATTENTION Team !!! <br><br><br>Wizzride driver is informing about a passenger who might NOT travel.<br>'
         . 'Please confirm with the passenger &amp; do a NO SHOW &amp; release the seat.<br><br><br>'
-        . 'Driver Details :<br><br>' . $e($driver['driver_fname'] . ' ' . $driver['driver_lname']) . '<br>' . $e(cap_driver_phone($driver)) . '<br>(sent from the new Captain app)<br><br><br>'
-        . 'Pick Up Details :<br><br>PNR : ' . $e($row['PNR']) . '<br>Passenger Name : ' . $e($row['PASSENGERNAME'] ?? '')
-        . '<br>Passenger No. : ' . $e($row['PASSENGERNUM'] ?? '') . '<br>Passenger Alt No. : ' . $e($row['PASSENGERALTNUM'] ?? '')
-        . '<br>Seat No. : ' . $e($row['SEATNO'] ?? '') . '<br>Pick Up Point : ' . $e($row['PICKUPLOC'] ?? '')
-        . '<br>Drop Point : ' . $e($row['DROPLOC'] ?? '') . '<br>Pick Up Time : ' . $e($row['DEPARTURETIME'] ?? '')
+        . 'Driver Details :<br><br>' . $e($driver['driver_fname'] . ' ' . $driver['driver_lname']) . '<br>' . $e(cap_driver_phone($driver))
+        . '<br>(sent from the new Captain app)<br><br><br>'
+        . 'Pick Up Details :<br><br>Trip type : ' . $e(strtoupper($p['type'])) . '<br>PNR : ' . $e($p['pnr']) . '<br>Passenger Name : ' . $e($p['name'])
+        . '<br>Passenger No. : ' . $e($p['_phone']) . '<br>Passenger Alt No. : ' . $e($p['_alt'])
+        . '<br>Seat No. : ' . $e($p['seat']) . '<br>Pick Up Point : ' . $e($p['pickup'])
+        . '<br>Drop Point : ' . $e($p['drop']) . '<br>Pick Up Time : ' . $e($p['time'])
         . '<br><br><br>Please call the passenger immediately.<br><br>Thanks &amp; Regards,<br>Wizzy';
     cap_legacy('sendemail', [
         'message' => $message,
-        'subjectname' => 'URGENT- Driver says Potential NO-SHOW. Call Passenger ' . trim((string) ($row['PASSENGERNAME'] ?? '')),
+        'subjectname' => 'URGENT- Driver says Potential NO-SHOW. Call Passenger ' . $p['name'],
         'fromaddress' => 'customersupport@wizzride.com', 'fromname' => 'Wizzride App Notification',
         'toaddress' => 'customersupport@wizzride.com', 'toname' => 'Customer Support Team',
         'ccaddress' => 'attentionmail@wizzride.com', 'ccname' => 'Attention Mail',
@@ -197,15 +325,22 @@ function cap_trips_no_show(): void
 
 /**
  * POST /trips/call {pnr} — Exotel rings the driver first, then connects the passenger.
- * Both only ever see the ExoPhone number.
+ * Both only ever see the ExoPhone number. Allowed from 90 min before pickup until drop.
  */
 function cap_trips_call(): void
 {
-    [$driver, $row] = cap_require_pnr();
-    if (cap_status($row) === 'dropped') {
+    [$driver, $p] = cap_require_passenger();
+    if ($p['status'] === 'dropped') {
         Response::error('TRIP_OVER', 'This passenger has already been dropped.', 409);
     }
-    $to = app_normalize_phone((string) ($row['PASSENGERNUM'] ?? '')) ?? app_normalize_phone((string) ($row['PASSENGERALTNUM'] ?? ''));
+    $pickup = cap_seconds($p['time']);
+    $n = cap_now();
+    $nowSec = (int) $n->format('H') * 3600 + (int) $n->format('i') * 60;
+    // WizzShare: the old page only lists a trip from 90 min before departure, so no extra check
+    if ($p['type'] !== 'wizzshare' && $pickup !== null && $nowSec < $pickup - 5400) {
+        Response::error('TOO_EARLY', 'You can call the passenger from 90 minutes before pickup.', 409);
+    }
+    $to = app_normalize_phone((string) $p['_phone']) ?? app_normalize_phone((string) $p['_alt']);
     if ($to === null) {
         Response::error('NO_NUMBER', 'This passenger has no phone number. Please call support.', 409);
     }

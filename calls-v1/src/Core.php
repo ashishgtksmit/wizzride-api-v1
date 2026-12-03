@@ -50,24 +50,35 @@ function app_flag(string $name): bool
 
 function app_db(): mysqli
 {
-    static $db = null;
-    if ($db instanceof mysqli) {
-        return $db;
+    return app_connect(getenv('APP_API_DBCON_PATH') ?: dirname(__DIR__, 2) . '/dbcon.php', APP_MAIN_DB);
+}
+
+/** WizzBlack / reserved bookings database (old dbconfb.php). */
+function app_fb_db(): mysqli
+{
+    return app_connect(getenv('APP_API_DBCONFB_PATH') ?: dirname(__DIR__, 2) . '/dbconfb.php', 'wizzride_wizzrnb5_fullbooking');
+}
+
+/** Connects with the credentials in an old connection file (never copied into new code). One connection per file. */
+function app_connect(string $path, string $database): mysqli
+{
+    static $open = [];
+    if (($open[$path] ?? null) instanceof mysqli) {
+        return $open[$path];
     }
     mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
     try {
-        $path = getenv('APP_API_DBCON_PATH') ?: dirname(__DIR__, 2) . '/dbcon.php';
         $source = is_readable($path) ? file_get_contents($path) : false;
         $c = $source === false ? null : ss_v2_parse_mysqli_constructor($source);
-        if ($c === null || $c['database'] !== APP_MAIN_DB) {
-            throw new RuntimeException('dbcon.php not usable');
+        if ($c === null || $c['database'] !== $database) {
+            throw new RuntimeException('connection file not usable');
         }
         $mysqli = mysqli_init();
         $mysqli->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5);
         $mysqli->real_connect($c['host'], $c['user'], $c['password'], $c['database']);
         $mysqli->set_charset('utf8mb4');
         $mysqli->query("SET time_zone = '+05:30'");
-        return $db = $mysqli;
+        return $open[$path] = $mysqli;
     } catch (Throwable $e) {
         error_log('app-api database connection failed [' . $e->getCode() . ']');
         throw new RuntimeException('DATABASE_UNAVAILABLE', 503);
@@ -80,9 +91,9 @@ function app_db(): mysqli
  * @param array<int, int|string|float|null> $params
  * @return array<int, array<string, mixed>>
  */
-function app_query(string $sql, string $types = '', array $params = []): array
+function app_query(string $sql, string $types = '', array $params = [], ?mysqli $db = null): array
 {
-    $stmt = app_db()->prepare($sql);
+    $stmt = ($db ?? app_db())->prepare($sql);
     try {
         if ($types !== '') {
             $stmt->bind_param($types, ...$params);

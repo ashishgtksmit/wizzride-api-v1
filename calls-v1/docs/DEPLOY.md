@@ -39,6 +39,16 @@ After uploading, tell Claude. Claude runs the checks (health pages, OTP to 86375
 
 Don't upload `captain-v1/tests/`.
 
+## Upload 3 — item 4b (WizzBlack + sightseeing trips) and the ExoPhone
+
+**SQL** — none.
+
+**Files to upload**
+
+    calls-v1/src/Core.php
+    calls-v1/config/local.production.php     ← now has the ExoPhone 08069451660
+    captain-v1/src/Trips.php
+
 ## Local tests (Claude)
 
     php calls-v1/tests/run.php
