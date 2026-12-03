@@ -34,9 +34,9 @@ function app_config(): array
     }
     $defaults = [
         'flags' => [
-            'captain_app' => false, // new driver app API open to all drivers (else only early_access_driver_ids)
+            'captain_app' => false, // new driver app API open to all drivers (else only early_access_phones)
         ],
-        'early_access_driver_ids' => [],
+        'early_access_phones' => [],
     ];
     $file = getenv('APP_API_CONFIG') ?: __DIR__ . '/../config/local.production.php';
     $local = is_file($file) ? require $file : [];

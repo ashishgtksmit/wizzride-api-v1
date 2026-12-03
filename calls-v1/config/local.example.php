@@ -9,6 +9,6 @@ return [
     'flags' => [
         'captain_app' => false, // true = the new driver app API is open to every driver
     ],
-    // Real driver_id values that can use the new app before launch (while captain_app is false)
-    'early_access_driver_ids' => [],
+    // Driver phone numbers (driver_details.driver_contact) that can use the new app before launch
+    'early_access_phones' => ['8637554387'],
 ];

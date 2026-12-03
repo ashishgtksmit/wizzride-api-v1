@@ -21,6 +21,18 @@ No database changes in this item.
    - https://wizzride.com/app/api/captain-v1/health
 
    Both should show `"success":true`. `DATABASE_UNAVAILABLE` means `dbcon.php` wasn't found next to the folders.
+4. **Early-access driver (8637554387).** phpMyAdmin → `wizzride_wizzrnb5_dbtest` → SQL:
+
+       SELECT driver_id, driver_fname, driver_lname, driver_Status
+       FROM driver_details WHERE driver_contact = '8637554387';
+
+   - One row with `driver_Status` = `ACTIVE`: nothing to do.
+   - No row: add the driver (it appears in the old admin's driver list like any driver):
+
+         INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status)
+         VALUES ('Ashish', 'Mittal', '8637554387', 'ACTIVE');
+
+   The phone is already in `early_access_phones` in the config file from step 2.
 
 ## Every later upload
 
