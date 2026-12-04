@@ -129,3 +129,9 @@ Files: `calls-v1/src/Core.php` (ratings print as 4.7, not 4.7000000000000002), `
 5. Optional config (`calls-v1/config/local.production.php`): `speed_zones` = [['name' => 'MG Marg', 'lat' => 27.3289, 'lng' => 88.6122,
    'radius_m' => 200, 'limit' => 20]] to correct a limit; `hill_areas` = [[south, west, north, east], ...]; `speed_default_hill` (40),
    `speed_default_plain` (60), `speed_over_by` (5), `drive_hours` (4), `break_minutes` (15), `far_from_car_m` (300), `gps_km_tolerance` (0.25).
+
+## Upload 15 — points, streak, badges, leaderboard, mileage (item 8d)
+
+1. SQL on `wizzride_wizzrnb5_dbtest`: `calls-v1/migrations/2026_12_04_010_points.sql` (undo: `2026_12_04_010_points.undo.sql`). Run it before the files.
+2. Files: `captain-v1/index.php`, `captain-v1/src/Points.php` (new), `captain-v1/src/Fuel.php`.
+3. On launch day set `points_start` (e.g. `'2027-01-15'`) in `calls-v1/config/local.production.php` so everyone starts at 0; until then it counts from 2026-12-04 (test accounts only).

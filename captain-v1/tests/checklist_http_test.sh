@@ -19,6 +19,7 @@ mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_005_face.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_007_fuel.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_008_safety.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_009_car_gps.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_010_points.sql"
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE');
   SET @d = LAST_INSERT_ID();
   INSERT INTO car_details (car_id, car_type, rate, car_number, R_ID, driver_id, owner_id, image_path, STATUS) VALUES (1,'Innova',0,'sk01p1234',1,@d,1,'','ACTIVE');

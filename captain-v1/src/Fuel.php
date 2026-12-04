@@ -97,13 +97,29 @@ function cap_fuel_add(): void
     if ($odo !== null && $last !== null && $odo < (int) $last) {
         $flags[] = 'odo_below_' . $last;
     }
+    // Mileage, fill to fill: km since the car's last full tank ÷ litres put in since then (part fills included)
+    $full = ($_POST['full_tank'] ?? '1') !== '0';
+    $fillKm = $fillLitres = $kmpl = null;
+    $prev = $full && $odo !== null ? app_query('SELECT id, odometer FROM app_fuel WHERE car_number = ? AND full_tank = 1
+        AND odometer IS NOT NULL ORDER BY id DESC LIMIT 1', 's', [$car['number']]) : [];
+    if ($prev !== [] && $odo > (int) $prev[0]['odometer']) {
+        $fillKm = $odo - (int) $prev[0]['odometer'];
+        $fillLitres = $litres + (float) app_query('SELECT COALESCE(SUM(litres), 0) AS l FROM app_fuel WHERE car_number = ? AND id > ?',
+            'si', [$car['number'], (int) $prev[0]['id']])[0]['l'];
+        $kmpl = round($fillKm / $fillLitres, 2);
+        if ($kmpl < 3 || $kmpl > 30) {
+            $flags[] = 'kmpl_' . $kmpl; // a missed fill or a wrong reading: not counted in mileage or points
+            $fillKm = $fillLitres = $kmpl = null;
+        }
+    }
     $photo = cap_save_photo('photo', (int) $driver['driver_id'], 'fuel');
-    app_query('INSERT INTO app_fuel (driver_id, car_number, day, litres, rate, amount, odometer, photo_path, source, ocr_text, flag, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())', 'issdddissss', [
-        (int) $driver['driver_id'], $car['number'], cap_today(), round($litres, 2), round($rate, 2), round($amount, 2), $odo, $photo,
+    app_query('INSERT INTO app_fuel (driver_id, car_number, car_type, day, litres, rate, amount, odometer, full_tank, fill_km, fill_litres, km_per_litre,
+        photo_path, source, ocr_text, flag, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())', 'isssdddiidddssss', [
+        (int) $driver['driver_id'], $car['number'], $car['type'], cap_today(), round($litres, 2), round($rate, 2), round($amount, 2), $odo, $full ? 1 : 0,
+        $fillKm, $fillLitres === null ? null : round($fillLitres, 2), $kmpl, $photo,
         ($_POST['source'] ?? '') === 'manual' ? 'manual' : 'ocr', mb_substr(trim((string) ($_POST['ocr_text'] ?? '')), 0, 2000) ?: null,
         $flags ? implode(',', $flags) : null,
     ]);
     cap_mileage_sync($car['number'], cap_today());
-    Response::success(cap_fuel_list($driver) + ['flag' => $flags ? implode(',', $flags) : null]);
+    Response::success(cap_fuel_list($driver) + ['flag' => $flags ? implode(',', $flags) : null, 'km_per_litre' => $kmpl]);
 }
