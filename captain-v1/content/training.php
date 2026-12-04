@@ -2,14 +2,14 @@
 
 /**
  * Item 8e: training modules — scripts (for the AI videos and voice-overs) and quizzes.
- * Written by Claude, to be approved by Ashish (decided 2026-12-03, Q41). English first; Hindi and Nepali are added
- * after approval. 'answer' = index of the right option (never sent to the app). 'video' = file name per language in
+ * Written by Claude, to be approved by Ashish (decided 2026-12-03, Q41). Approved 2026-12-04; Hindi and Nepali are in
+ * training_hi.php / training_ne.php. 'answer' = index of the right option (never sent to the app). 'video' = file name per language in
  * config training_video_base (null until the video is made). safety = blocks boarding until passed (Q13).
  */
 
 declare(strict_types=1);
 
-return [
+$modules = [
     [
         'id' => 'hill_driving',
         'safety' => true,
@@ -227,3 +227,23 @@ TXT],
         'video' => [],
     ],
 ];
+
+// Hindi and Nepali live in their own files, keyed by module id, in the same question and option order.
+foreach (['hi', 'ne'] as $lang) {
+    $tr = require __DIR__ . "/training_$lang.php";
+    foreach ($modules as &$m) {
+        $t = $tr[$m['id']] ?? null;
+        if ($t === null) {
+            continue;
+        }
+        $m['title'][$lang] = $t['title'];
+        $m['script'][$lang] = $t['script'];
+        foreach ($m['quiz'] as $i => &$q) {
+            [$q['q'][$lang], $q['options'][$lang]] = $t['quiz'][$i];
+        }
+        unset($q);
+    }
+    unset($m);
+}
+
+return $modules;
