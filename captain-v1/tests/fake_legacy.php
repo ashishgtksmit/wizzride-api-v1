@@ -17,6 +17,11 @@ switch (strtolower($d['page'] ?? '')) {
         $s['rows'][$d['PNR']]['CUSTOMERREVIEW'] = 'Y';
         $out = 'UPDATED';
         break;
+    case 'applydriverleave':
+        $out = str_contains((string) $d['reason'], 'overlap')
+            ? ['status' => 'ERROR', 'message' => '❌ Leave request overlaps with an already approved leave.']
+            : ['status' => 'SUCCESS', 'message' => '✅ Leave request submitted.'];
+        break;
     case 'sendemail':
         $out = 'SENT';
         break;

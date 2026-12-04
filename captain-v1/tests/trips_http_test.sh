@@ -122,4 +122,44 @@ echo "<?php return ['early_access_phones' => [], 'legacy_api' => 'http://127.0.0
 expect "$(get /trips/today)" '"key":"wizzshare"' "view-only test login sees the trips"
 expect "$(post /trips/board '{"pnr":"AB1234"}')" VIEW_ONLY "view-only test login can't board"
 expect "$(post /trips/call '{"pnr":"AB1234"}')" VIEW_ONLY "view-only test login can't call passengers"
+
+# Item 6: profile, documents, ratings, leave, SOS (back to the normal login)
+echo "<?php return ['early_access_phones' => ['8637554387'], 'legacy_api' => 'http://127.0.0.1:$LPORT/'];" > "$CFG"
+SOONDOC=$(TZ=Asia/Kolkata date -d '+10 day' +%F); OLDDOC=$(TZ=Asia/Kolkata date -d '-1 day' +%F); TOMORROW=$(TZ=Asia/Kolkata date -d '+1 day' +%F)
+mysql -uroot $DB -e "SET @d=(SELECT driver_id FROM driver_details LIMIT 1);
+  UPDATE driver_details SET driver_photo='https://www.wizzride.com/app/api/driverDocs/p.png', bloodGroup='B+', tripsCompleted=812, emergencycontactname='Rita', emergencycontactrelation='Wife', emergencycontactnumber='9811111111' WHERE driver_id=@d;
+  INSERT INTO car_details (car_id, car_type, rate, car_number, R_ID, driver_id, owner_id, image_path, STATUS, insuranceExpiry, pollutionExpiry) VALUES (1,'Innova',0,'sk01p1234',1,@d,1,'','ACTIVE','$SOONDOC','$OLDDOC');
+  CREATE TABLE pdf_details (PNR varchar(30), PASSENGER_NAME varchar(200), TRAVEL_DATE varchar(10), DRIVER_CONTACT varchar(20), PASSENGER_NUMBER varchar(20));
+  INSERT INTO pdf_details VALUES ('R1','Ravi Kumar','11/30/2026','8637554387','9800000001'),('R2','Mina Rai','12/01/2026','8637554387','9800000002'),('R3','Other','12/01/2026','9999999999','9800000003');"
+for t in rating_comment_details driverLeaveTracker; do awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB; done
+mysql -uroot $DB -e "INSERT INTO rating_comment_details VALUES (1,'R1','5','4','5','5','5','5','Very safe driving'),(2,'R2','4','4','3','4','5','5',''),(3,'R3','1','1','1','1','1','1','bad');
+  INSERT INTO driverLeaveTracker VALUES (1,'8637554387','2026-12-20','2026-12-22','Family function','APPROVED','27',NOW(),''),(2,'9999999999','2026-12-20','2026-12-22','other','PENDING','27',NOW(),'');"
+M=$(get /me)
+expect "$M" '"name":"ASHISH MITTAL"' "profile name"
+expect "$M" '"car":{"number":"SK01P1234"' "profile car"
+expect "$M" '"emergency_contact":"Rita (Wife)"' "emergency contact name only"
+reject "$M" 9811111111 "no phone numbers in the profile"
+expect "$M" '"label":"Insurance","expiry":"'"$SOONDOC"'","days_left":10,"state":"soon"' "insurance due soon"
+expect "$M" '"label":"Pollution (PUC)","expiry":"'"$OLDDOC"'","days_left":-1,"state":"expired"' "pollution expired"
+expect "$M" '"label":"RC book","expiry":null,"days_left":null,"state":"missing"' "missing date shown as missing"
+R=$(get /me/ratings)
+expect "$R" '"count":2' "only this driver's ratings"
+expect "$R" '"behaviour":4.5' "behaviour average"
+expect "$R" '"comment":"Very safe driving"' "comments"
+expect "$R" '"name":"Ravi"' "first names only"
+reject "$R" 9800000001 "no passenger phones in ratings"
+L=$(get /leave)
+expect "$L" '"reason":"Family function","status":"APPROVED"' "own leave list"
+reject "$L" '"reason":"other"' "not other drivers' leave"
+expect "$(post /leave '{"start":"2020-01-01","end":"2020-01-02","reason":"old dates"}')" INVALID_INPUT "past dates refused"
+expect "$(post /leave '{"start":"'"$TOMORROW"'","end":"'"$TOMORROW"'","reason":"overlap please"}')" '"code":"LEAVE_REFUSED","message":"Leave request overlaps' "old page's refusal shown without the emoji"
+expect "$(post /leave '{"start":"'"$TOMORROW"'","end":"'"$TOMORROW"'","reason":"Doctor visit"}')" '"leaves":\[' "leave applied through the old page"
+grep -q '"page":"applydriverleave","phone":"8637554387","startDate":"'"$TOMORROW"'"' "$STATE" || fail "leave sent to the old page with the driver's phone"
+expect "$(post /sos '{"kind":"nope"}')" INVALID_INPUT "unknown SOS kind refused"
+expect "$(post /sos '{"kind":"breakdown","lat":27.33,"lng":88.61}')" '"sent":true' "SOS sent"
+grep -q 'URGENT- SOS BREAKDOWN from driver ASHISH MITTAL' "$STATE" || fail "SOS email subject"
+grep -q 'maps.google.com\\/?q=27.33,88.61' "$STATE" || fail "SOS email has the map link"
+echo "<?php return ['early_access_phones' => [], 'legacy_api' => 'http://127.0.0.1:$LPORT/', 'view_only_logins' => ['8637554387' => '9999999999']];" > "$CFG"
+expect "$(post /sos '{"kind":"breakdown"}')" VIEW_ONLY "view-only login can't send SOS"
+expect "$(post /leave '{"start":"'"$TOMORROW"'","end":"'"$TOMORROW"'","reason":"Doctor visit"}')" VIEW_ONLY "view-only login can't apply for leave"
 echo "trips http test: all checks passed"

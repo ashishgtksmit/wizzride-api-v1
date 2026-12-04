@@ -93,3 +93,9 @@ Files: `captain-v1/index.php`, `captain-v1/src/Aws.php` (new), `captain-v1/src/C
 Until the keys are there, selfies are saved as "unchecked" (the driver is never blocked).
 Config: `aws` => ['key', 'secret', 'region' => 'ap-south-1']; `face_similarity` (default 90, 0–100).
 Check after upload: `GET /face/check` (logged in) → `{"aws":"ok"}` means AWS accepts the key.
+
+## Upload 9 — profile, documents, ratings, leave, SOS (item 6, no SQL)
+
+Files: `captain-v1/index.php`, `captain-v1/src/Profile.php` (new).
+Endpoints: `GET /me`, `GET /me/ratings`, `GET /leave`, `POST /leave` (through the old `applydriverleave` page),
+`POST /sos` (urgent email via the old `sendemail` page to customersupport@ + cc attentionmail@, with a map link).
