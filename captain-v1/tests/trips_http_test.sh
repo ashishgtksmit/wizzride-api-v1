@@ -13,6 +13,7 @@ awk '/ALTER TABLE `driver_details`/,/;$/' "$SCHEMA" | mysql -uroot $DB
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_001_auth.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_004_checklist.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_005_face.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_006_wall.sql"
 for t in car_details daily_vehicle_mileage; do awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB; done
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE');"
 mysql -uroot $DB -e "INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
@@ -162,4 +163,46 @@ grep -q 'maps.google.com\\/?q=27.33,88.61' "$STATE" || fail "SOS email has the m
 echo "<?php return ['early_access_phones' => [], 'legacy_api' => 'http://127.0.0.1:$LPORT/', 'view_only_logins' => ['8637554387' => '9999999999']];" > "$CFG"
 expect "$(post /sos '{"kind":"breakdown"}')" VIEW_ONLY "view-only login can't send SOS"
 expect "$(post /leave '{"start":"'"$TOMORROW"'","end":"'"$TOMORROW"'","reason":"Doctor visit"}')" VIEW_ONLY "view-only login can't apply for leave"
+
+# Item 7: the Wall
+echo "<?php return ['early_access_phones' => ['8637554387','9800000011','9800000012'], 'legacy_api' => 'http://127.0.0.1:$LPORT/', 'wall_secret' => 'testsecret'];" > "$CFG"
+T2=$(printf 'c%.0s' $(seq 64)); T3=$(printf 'd%.0s' $(seq 64))
+mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('TENZIN','BHUTIA','9800000011','ACTIVE'),('SONAM','LEPCHA','9800000012','ACTIVE');
+  INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
+  SELECT SHA2(IF(driver_contact='9800000011','$T2','$T3'),256), 'driver', driver_id, 'B', NOW(), NOW(), NOW() + INTERVAL 1 DAY FROM driver_details WHERE driver_contact IN ('9800000011','9800000012');"
+W=$(get /wall)
+expect "$W" '"author":"Wizzride HQ","initials":"HQ"' "HQ welcome post"
+expect "$W" '"pinned":true' "HQ post pinned"
+expect "$(post /wall '{"kind":"post","text":"hi"}')" INVALID_INPUT "too short"
+W=$(post /wall '{"kind":"alert","text":"Landslide near Rangpo, call me on 98000 00001 if stuck"}')
+expect "$W" '"kind":"alert"' "road alert posted"
+expect "$W" 'call me on \[number hidden\] if stuck' "phone numbers hidden"
+expect "$W" '"author":"Ashish M."' "author first name + initial"
+expect "$(mysql -uroot -N $DB -e "SELECT TIMESTAMPDIFF(MINUTE, created_at, expires_at) FROM app_wall_posts WHERE kind='alert'")" 360 "alert expires in 6 hours"
+P=$(post /wall '{"kind":"post","text":"Fuel at Melli pump is back to normal, 52140 km on my Innova"}')
+expect "$P" '52140 km' "short numbers stay"
+PID=$(mysql -uroot -N $DB -e "SELECT id FROM app_wall_posts WHERE text LIKE 'Fuel%'")
+expect "$(post /wall/like '{"id":'$PID'}' $T2)" '"likes":1,"liked":true' "like"
+expect "$(post /wall/like '{"id":'$PID'}' $T2)" '"likes":0,"liked":false' "unlike"
+expect "$(post /wall/report '{"id":'$PID'}')" CANNOT_REPORT "can't report own post"
+expect "$(post /wall/report '{"id":1}' $T2)" CANNOT_REPORT "can't report HQ"
+post /wall/report '{"id":'$PID'}' $T2 >/dev/null; post /wall/report '{"id":'$PID'}' $T2 >/dev/null
+expect "$(mysql -uroot -N $DB -e "SELECT status FROM app_wall_posts WHERE id=$PID")" live "one captain reporting twice counts once"
+reject "$(grep -o 'Wall post reported' "$STATE")" 'reported' "no email after one report"
+post /wall/report '{"id":'$PID'}' $T3 >/dev/null
+expect "$(mysql -uroot -N $DB -e "SELECT status FROM app_wall_posts WHERE id=$PID")" hidden "2 reports hide the post"
+reject "$(get /wall)" 'Fuel at Melli' "hidden post not shown"
+grep -q 'Wall post reported' "$STATE" || fail "moderator emailed"
+SIGK=$(php -r "echo hash_hmac('sha256', 'wall:$PID:keep', 'testsecret');")
+expect "$(curl -s "$U/wall/moderate?id=$PID&action=keep&sig=bad")" 'not valid' "bad signature refused"
+expect "$(curl -s "$U/wall/moderate?id=$PID&action=keep&sig=$SIGK")" 'back on the Wall' "keep link works"
+expect "$(curl -s "$U/wall/moderate?id=$PID&action=keep&sig=$SIGK")" 'Already decided' "link works once"
+expect "$(get /wall)" 'Fuel at Melli' "kept post is back"
+grep -q 'moderate?id='$PID'&amp;action=remove&amp;sig='$(php -r "echo hash_hmac('sha256', 'wall:$PID:remove', 'testsecret');") "$STATE" || fail "email has a signed remove link"
+expect "$(post /wall/delete '{"id":'$PID'}' $T2)" NOT_YOURS "can't delete others' posts"
+reject "$(post /wall/delete '{"id":'$PID'}')" 'Fuel at Melli' "own post deleted"
+mysql -uroot $DB -e "UPDATE app_wall_posts SET expires_at = NOW() - INTERVAL 1 MINUTE WHERE kind='alert'"
+reject "$(get /wall)" 'Landslide near Rangpo' "expired alert gone"
+for i in $(seq 1 10); do post /wall '{"kind":"post","text":"post number '$i'"}' $T2 >/dev/null; done
+expect "$(post /wall '{"kind":"post","text":"one too many"}' $T2)" TOO_MANY_POSTS "10 posts a day"
 echo "trips http test: all checks passed"

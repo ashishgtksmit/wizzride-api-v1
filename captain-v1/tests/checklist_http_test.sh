@@ -5,7 +5,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"; ROOT="$(dirname "$HERE")"; SCHEMA="${1:?pass the structure dump}"
 DB=wizzride_wizzrnb5_dbtest; PORT=8096
 TOK=$(printf 'b%.0s' $(seq 64)); CFG=$(mktemp --suffix=.php); STORE=$(mktemp -d); IMG=$(mktemp -d)
-LPORT=8097; STATE=$(mktemp); echo '{"rows":{}}' > "$STATE"; APORT=8098; ALOG=$(mktemp)
+LPORT=8097; STATE=$(mktemp); echo '{"rows":{}}' > "$STATE"; APORT=8099; ALOG=$(mktemp)
 fail() { echo "FAIL: $*"; exit 1; }
 
 mysql -uroot -e "DROP DATABASE IF EXISTS $DB; CREATE DATABASE $DB; CREATE USER IF NOT EXISTS 't'@'localhost' IDENTIFIED BY 't'; GRANT ALL ON $DB.* TO 't'@'localhost';"
