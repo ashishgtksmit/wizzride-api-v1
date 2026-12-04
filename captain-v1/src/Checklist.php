@@ -342,7 +342,7 @@ function cap_odometer(): void
     } elseif ($kind === 'end' && $reading - $floor > 1000) {
         $flag = 'day_' . ($reading - $floor) . 'km';
     }
-    // shortcut: no GPS-distance cross-check yet (needs trip tracking, item 8); flags above go to the weekly digest
+    // shortcut: no GPS-distance cross-check yet (needs trip tracking); flags above go to the weekly digest
 
     // The camera pass also covers the odometer photo; otherwise a live photo is required.
     $photo = !empty($_FILES['photo']) || !$state['skipped'] ? cap_save_photo('photo', (int) $driver['driver_id'], "odo_$kind") : null;
@@ -356,5 +356,8 @@ function cap_odometer(): void
             mb_substr(trim((string) ($_POST['ocr_text'] ?? '')), 0, 100) ?: null,
             $lat === false ? null : $lat, $lng === false ? null : $lng, $flag]
     );
+    if (($state['car']['number'] ?? null) !== null) {
+        cap_mileage_sync($state['car']['number'], cap_today()); // final_km in the office's daily mileage table
+    }
     Response::success(cap_checklist_state($driver) + ['flag' => $flag]);
 }

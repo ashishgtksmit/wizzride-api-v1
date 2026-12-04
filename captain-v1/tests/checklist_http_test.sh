@@ -16,6 +16,7 @@ done
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_001_auth.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_004_checklist.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_005_face.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_007_fuel.sql"
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE');
   SET @d = LAST_INSERT_ID();
   INSERT INTO car_details (car_id, car_type, rate, car_number, R_ID, driver_id, owner_id, image_path, STATUS) VALUES (1,'Innova',0,'sk01p1234',1,@d,1,'','ACTIVE');
@@ -114,4 +115,24 @@ expect "$(get /face/check)" '"aws":"ok"' "AWS key check"
 echo "<?php return ['early_access_phones' => ['8637554387'], 'storage_dir' => '$STORE', 'legacy_api' => 'http://127.0.0.1:$LPORT/', 'driver_docs_dir' => '$DOCS'];" > "$CFG"
 expect "$(sel b.jpg)" '"selfie_match":"unchecked"' "AWS not set up: saved unchecked, never blocks"
 expect "$(get /face/check)" '"aws":"not_set_up"' "AWS key check says not set up"
+
+# Item 8a: fuel log + the office's daily_vehicle_mileage
+mysql -uroot $DB -e "DELETE FROM app_odometer; DELETE FROM app_checklist; DELETE FROM daily_vehicle_mileage WHERE record_date = CURDATE()"
+fuel() { form /fuel -F photo=@$IMG/a.jpg -F source=ocr "$@"; }
+dvm() { mysql -uroot -N $DB -e "SELECT CONCAT_WS('|', final_km, diesel_litres, total_amount, per_litre_rate, updated_by) FROM daily_vehicle_mileage WHERE record_date = CURDATE()"; }
+expect "$(fuel -F litres=33.47 -F rate=89.62 -F amount=3000 -F odometer=52300)" '"litres":33.47' "fuel saved"
+expect "$(dvm)" "" "vendor car: the office table is not touched"
+mysql -uroot $DB -e "UPDATE car_details SET owner_id = 136"
+F=$(fuel -F litres=10 -F rate=90 -F amount=950)
+expect "$F" '"flag":"math"' "litres x rate far from the amount: saved with a flag"
+expect "$F" '"month":{"litres":43.47,"amount":3950,"count":2}' "month totals"
+expect "$(dvm)" "52300.00|43.47|3950.00|90.87|captain-app" "company car: day totals + reading in the office table"
+expect "$(fuel -F litres=0 -F rate=90 -F amount=0)" INVALID_INPUT "impossible numbers refused"
+expect "$(fuel -F litres=5 -F rate=90 -F amount=450 -F odometer=abc)" INVALID_INPUT "bad odometer refused"
+expect "$(form /odometer -F kind=start -F reading=52310 -F source=ocr -F photo=@$IMG/a.jpg)" '"odometer_start"' "start reading"
+expect "$(form /odometer -F kind=end -F reading=52460 -F source=ocr -F photo=@$IMG/a.jpg)" '"odometer_end"' "end reading"
+expect "$(dvm)" "52460.00|43.47|3950.00|90.87|captain-app" "end reading becomes the day's final km"
+fuel -F litres=5 -F rate=90 -F amount=450 >/dev/null; fuel -F litres=5 -F rate=90 -F amount=450 >/dev/null; fuel -F litres=5 -F rate=90 -F amount=450 >/dev/null
+expect "$(fuel -F litres=5 -F rate=90 -F amount=450)" TOO_MANY_FILLS "5 fill-ups a day"
+expect "$(get /fuel)" '"count":5' "fuel list"
 echo "checklist http test: all checks passed"
