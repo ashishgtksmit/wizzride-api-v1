@@ -108,3 +108,9 @@ Endpoints: `GET /me`, `GET /me/ratings`, `GET /leave`, `POST /leave` (through th
 ## Upload 11 — short decimals + emergency contact fix (no SQL)
 
 Files: `calls-v1/src/Core.php` (ratings print as 4.7, not 4.7000000000000002), `captain-v1/src/Profile.php`.
+
+## Upload 12 — fuel log + daily mileage (item 8a)
+
+1. SQL on `wizzride_wizzrnb5_dbtest`: `calls-v1/migrations/2026_12_04_007_fuel.sql` (undo: `2026_12_04_007_fuel.undo.sql`). Run it before the files.
+2. Files: `captain-v1/index.php`, `captain-v1/src/Fuel.php` (new), `captain-v1/src/Checklist.php`.
+3. Fills also update `daily_vehicle_mileage` for owner 136 cars (config `mileage_owner_id`), like the old app.
