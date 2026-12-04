@@ -158,7 +158,12 @@ function cap_points_week(string $from, string $to, array $drivers, ?int $only = 
             $out[$id]['mileage'] += (float) $r['km_per_litre'] >= $a * 1.1 ? 20 : 10;
         }
     }
-    // shortcut: training quiz points (+20 first try, +10 later) are added with item 8e
+    foreach (app_query("SELECT driver_id, first_try FROM app_training WHERE passed_at BETWEEN ? AND ?$w", 'ss',
+        ["$from2 00:00:00", "$to 23:59:59"]) as $r) {
+        if (isset($out[(int) $r['driver_id']])) {
+            $out[(int) $r['driver_id']]['training'] += $r['first_try'] ? 20 : 10;
+        }
+    }
     return array_map(static fn ($p) => ['total' => max(0, array_sum($p)), 'parts' => $p], $out);
 }
 

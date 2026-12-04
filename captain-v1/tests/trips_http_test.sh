@@ -16,6 +16,9 @@ mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_005_face.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_006_wall.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_008_safety.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_009_car_gps.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_007_fuel.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_010_points.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_011_training.sql"
 for t in car_details daily_vehicle_mileage; do awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB; done
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE');"
 mysql -uroot $DB -e "INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
@@ -54,7 +57,7 @@ J
 echo "<?php return ['early_access_phones' => ['8637554387'], 'legacy_api' => 'http://127.0.0.1:$LPORT/'];" > "$CFG"
 
 FAKE_LEGACY_STATE="$STATE" php -S 127.0.0.1:$LPORT "$HERE/tests/fake_legacy.php" >/dev/null 2>&1 & LPID=$!
-SS_V2_LEGACY_DBCON_PATH="$SSCON" APP_API_CONFIG="$CFG" APP_API_CALL_LOG="$CALLS" php -d serialize_precision=17 -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
+SS_V2_LEGACY_DBCON_PATH="$SSCON" APP_API_CONFIG="$CFG" APP_API_CALL_LOG="$CALLS" php -d opcache.revalidate_freq=0 -d serialize_precision=17 -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
 trap 'kill $PID $LPID 2>/dev/null; rm -f "$STATE" "$CALLS" "$CFG" "$SSCON" "$ROOT/dbcon.php" "$ROOT/dbconfb.php"' EXIT; sleep 1
 U=http://127.0.0.1:$PORT
 post() { curl -s -X POST "$U$1" -H 'Content-Type: application/json' -H "Authorization: Bearer ${3:-$TOK}" -d "$2"; }

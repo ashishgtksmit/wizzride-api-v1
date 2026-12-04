@@ -15,7 +15,7 @@ for t in driver_details car_details daily_vehicle_mileage rating_comment_details
   awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB
   awk "/ALTER TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB
 done
-for m in 2026_12_03_001_auth 2026_12_03_004_checklist 2026_12_03_005_face 2026_12_04_006_wall 2026_12_04_007_fuel 2026_12_04_008_safety 2026_12_04_009_car_gps 2026_12_04_010_points; do
+for m in 2026_12_03_001_auth 2026_12_03_004_checklist 2026_12_03_005_face 2026_12_04_006_wall 2026_12_04_007_fuel 2026_12_04_008_safety 2026_12_04_009_car_gps 2026_12_04_010_points 2026_12_04_011_training; do
   mysql -uroot $DB < "$ROOT/calls-v1/migrations/$m.sql"
 done
 mysql -uroot $DB -e "
@@ -50,7 +50,7 @@ echo "<?php return ['early_access_phones' => ['8637554387', '9800000011'], 'stor
 python3 -c "
 from PIL import Image
 Image.new('RGB',(64,48),(200,30,30)).save('$IMG/a.jpg')"
-APP_API_CONFIG="$CFG" php -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
+APP_API_CONFIG="$CFG" php -d opcache.revalidate_freq=0 -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
 trap 'kill $PID 2>/dev/null; rm -rf "$STORE" "$CFG" "$IMG" "$ROOT/dbcon.php"' EXIT
 for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$PORT/health && break; sleep 0.1; done
 U=http://127.0.0.1:$PORT
@@ -81,4 +81,35 @@ F=$(curl -s -X POST $U/fuel -H "Authorization: Bearer $TA" -F photo=@$IMG/a.jpg 
 expect "$F" '"km_per_litre":10' "(1400 - 1100) / (10 + 20) = 10 km/l"
 F=$(curl -s -X POST $U/fuel -H "Authorization: Bearer $TA" -F photo=@$IMG/a.jpg -F litres=2 -F rate=90 -F amount=180 -F odometer=1500 -F full_tank=1)
 expect "$F" '"flag":"kmpl_50' "impossible mileage flagged, not counted"
+
+# Item 8e: training — video unlocks the quiz, 80% passes, 10-min wait, points, refreshers, boarding block flag
+post() { curl -s -X POST "$U$1" -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' -d "$2"; }
+T=$(get /training $TA)
+expect "$T" '"due":6,"blocking":false' "6 modules due; not blocking while the flag is off"
+expect "$T" '"id":"hill_driving","safety":true' "modules listed"
+echo "$T" | grep -q '"answer"' && fail "answers must never reach the app"
+expect "$(post /training/quiz '{"module":"hill_driving","answers":[1,2,0,1,2,2,2]}')" VIDEO_FIRST "quiz locked until the video is watched"
+expect "$(post /training/video '{"module":"hill_driving","pct":50}')" '"video_pct":50,"video_done":false' "50% watched"
+expect "$(post /training/video '{"module":"hill_driving","pct":95}')" '"video_pct":95,"video_done":true' "90%+ unlocks the quiz"
+expect "$(post /training/video '{"module":"hill_driving","pct":10}')" '"video_pct":95' "progress never goes back"
+Q=$(post /training/quiz '{"module":"hill_driving","answers":[0,0,0,0,0,0,0]}')
+expect "$Q" '"passed":false' "wrong answers fail"
+expect "$Q" '"results":\[false,false,true,false,false,false,false\]' "each answer marked"
+expect "$(post /training/quiz '{"module":"hill_driving","answers":[1,2,0,1,2,2,2]}')" TRY_LATER "retry only after 10 minutes"
+mysql -uroot $DB -e "UPDATE app_training SET last_attempt_at = NOW() - INTERVAL 11 MINUTE"
+expect "$(post /training/quiz '{"module":"hill_driving","answers":[1,2,0,1,2,2,0]}')" '"score":86,"passed":true,.*"points":10' "6 of 7 = 86%: pass on the second try, +10"
+post /training/video '{"module":"fatigue_phone","pct":100}' >/dev/null
+expect "$(post /training/quiz '{"module":"fatigue_phone","answers":[1,1,2,2,1,1]}')" '"passed":true,.*"points":20' "first-try pass +20"
+expect "$(get /points $TA)" '"training":30' "training points in the week"
+expect "$(get /training $TA)" '"due":4' "4 modules left"
+echo "<?php return ['early_access_phones' => ['8637554387', '9800000011'], 'storage_dir' => '$STORE', 'points_start' => '$(d -30)', 'overpass_url' => 'http://127.0.0.1:1/', 'flags' => ['training_required' => true]];" > "$CFG"
+expect "$(get /checklist/today $TA)" '"training":{"due":4,"blocking":true}' "with the flag on, unpassed safety modules block boarding"
+mysql -uroot $DB -e "SET @a = (SELECT driver_id FROM driver_details WHERE driver_contact='8637554387');
+  INSERT INTO app_safety_events (driver_id, kind, happened_at, created_at, source) VALUES (@a,'speeding',NOW() - INTERVAL 3 DAY,NOW(),'car'),(@a,'speeding',NOW() - INTERVAL 5 DAY,NOW(),'car');
+  UPDATE app_training SET passed_at = NOW() - INTERVAL 40 DAY WHERE module IN ('hill_driving','fatigue_phone');
+  INSERT INTO app_training (driver_id, module, passed_at) VALUES (@a,'weather_night',NOW()),(@a,'emergencies',NOW())"
+T=$(get /training $TA)
+expect "$T" '"id":"hill_driving".*"status":"refresher","refresh_reason":"speeding","video_pct":0,"video_done":false' "3 speeding alerts in 30 days: hill driving refresher, video again"
+expect "$T" '"due":4' "refreshers count as due (2 refreshers + 2 not started)"
+expect "$(get /checklist/today $TA)" '"blocking":false' "refreshers remind, never block (both modules were passed before)"
 echo "points http test: all checks passed"

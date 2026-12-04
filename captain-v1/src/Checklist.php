@@ -95,6 +95,7 @@ function cap_checklist_state(array $driver): array
         'ready' => $selfie && $vehicle && $odo['start'] !== null,
         'car_alerts' => cap_car_alerts_today($driver), // from the car's GPS, even when the app was closed
         'car_gps' => cap_car_gps_today($car['number'] ?? null), // null if the car isn't in WheelsEye
+        'training' => cap_training_summary($driver), // {due, blocking}: Home reminder
     ];
 }
 

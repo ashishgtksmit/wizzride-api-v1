@@ -258,6 +258,9 @@ function cap_trips_board(): void
     if (!cap_checklist_ready($driver)) {
         Response::error('CHECKLIST_PENDING', 'Finish today’s start checklist before boarding passengers.', 409);
     }
+    if (cap_training_summary($driver)['blocking']) {
+        Response::error('TRAINING_PENDING', 'Finish the safety training in the app before boarding passengers.', 409);
+    }
     if ($p['type'] === 'wizzshare') {
         $r = cap_legacy('updateboadringstatus', ['PNR' => $p['pnr'], 'status' => 'BOARDED', 'driverID' => cap_driver_phone($driver)]);
         if ($r !== 'UPDATED') {

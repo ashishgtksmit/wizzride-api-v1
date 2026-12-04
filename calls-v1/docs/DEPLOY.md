@@ -135,3 +135,10 @@ Files: `calls-v1/src/Core.php` (ratings print as 4.7, not 4.7000000000000002), `
 1. SQL on `wizzride_wizzrnb5_dbtest`: `calls-v1/migrations/2026_12_04_010_points.sql` (undo: `2026_12_04_010_points.undo.sql`). Run it before the files.
 2. Files: `captain-v1/index.php`, `captain-v1/src/Points.php` (new), `captain-v1/src/Fuel.php`.
 3. On launch day set `points_start` (e.g. `'2027-01-15'`) in `calls-v1/config/local.production.php` so everyone starts at 0; until then it counts from 2026-12-04 (test accounts only).
+
+## Upload 16 — training (item 8e)
+
+1. SQL on `wizzride_wizzrnb5_dbtest`: `calls-v1/migrations/2026_12_04_011_training.sql` (undo: `2026_12_04_011_training.undo.sql`). Run it before the files.
+2. Files: `captain-v1/index.php`, `captain-v1/src/Training.php` (new), `captain-v1/content/training.php` (new folder `content`), `captain-v1/src/Points.php`, `captain-v1/src/Trips.php`, `captain-v1/src/Checklist.php`.
+3. Videos (later, after the scripts are approved): upload to `app/api/captain-media/training/` (e.g. `hill_driving_en.mp4`); config `training_video_base` defaults to `https://www.wizzride.com/app/api/captain-media/training`.
+4. Keep `flags.training_required` off (default) until all safety videos are live; then set `'flags' => [..., 'training_required' => true]` so unpassed safety modules block boarding.

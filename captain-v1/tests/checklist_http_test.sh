@@ -20,6 +20,7 @@ mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_007_fuel.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_008_safety.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_009_car_gps.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_010_points.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_011_training.sql"
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE');
   SET @d = LAST_INSERT_ID();
   INSERT INTO car_details (car_id, car_type, rate, car_number, R_ID, driver_id, owner_id, image_path, STATUS) VALUES (1,'Innova',0,'sk01p1234',1,@d,1,'','ACTIVE');
@@ -35,7 +36,7 @@ open('$IMG/not.jpg','w').write('not an image')"
 
 FAKE_LEGACY_STATE="$STATE" php -S 127.0.0.1:$LPORT "$HERE/tests/fake_legacy.php" >/dev/null 2>&1 & LPID=$!
 FAKE_AWS_LOG="$ALOG" php -S 127.0.0.1:$APORT "$HERE/tests/fake_aws.php" >/dev/null 2>&1 & APID=$!
-APP_API_CONFIG="$CFG" php -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
+APP_API_CONFIG="$CFG" php -d opcache.revalidate_freq=0 -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
 trap 'kill $PID $LPID $APID 2>/dev/null; rm -rf "$CFG" "$STORE" "$IMG" "$STATE" "$ALOG" "$ROOT/dbcon.php"' EXIT
 for p in $PORT $LPORT $APORT; do for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$p/ && break; sleep 0.1; done; done # servers up
 U=http://127.0.0.1:$PORT; A="Authorization: Bearer $TOK"
