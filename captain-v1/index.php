@@ -15,6 +15,7 @@ require_once __DIR__ . '/src/Checklist.php';
 require_once __DIR__ . '/src/Profile.php';
 require_once __DIR__ . '/src/Wall.php';
 require_once __DIR__ . '/src/Fuel.php';
+require_once __DIR__ . '/src/Safety.php';
 
 /** Wraps a handler that changes data: refused for view-only test logins (config view_only_logins). */
 function cap_write(callable $handler): Closure
@@ -50,6 +51,8 @@ app_run('captain-v1', [
     ['GET', '/wall/moderate', 'cap_wall_moderate'],
     ['GET', '/fuel', 'cap_fuel'],
     ['POST', '/fuel', cap_write('cap_fuel_add')],
+    ['GET', '/safety/limits', 'cap_safety_limits'],
+    ['POST', '/safety/event', cap_write('cap_safety_event')],
     ['POST', '/checklist/selfie', cap_write('cap_checklist_selfie')],
     ['POST', '/checklist/vehicle', cap_write('cap_checklist_vehicle')],
     ['POST', '/checklist/skip', cap_write('cap_checklist_skip')],

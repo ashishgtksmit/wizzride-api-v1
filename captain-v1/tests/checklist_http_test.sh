@@ -17,6 +17,7 @@ mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_001_auth.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_004_checklist.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_005_face.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_007_fuel.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_008_safety.sql"
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE');
   SET @d = LAST_INSERT_ID();
   INSERT INTO car_details (car_id, car_type, rate, car_number, R_ID, driver_id, owner_id, image_path, STATUS) VALUES (1,'Innova',0,'sk01p1234',1,@d,1,'','ACTIVE');
@@ -135,4 +136,23 @@ expect "$(dvm)" "52460.00|43.47|3950.00|90.87|captain-app" "end reading becomes 
 fuel -F litres=5 -F rate=90 -F amount=450 >/dev/null; fuel -F litres=5 -F rate=90 -F amount=450 >/dev/null; fuel -F litres=5 -F rate=90 -F amount=450 >/dev/null
 expect "$(fuel -F litres=5 -F rate=90 -F amount=450)" TOO_MANY_FILLS "5 fill-ups a day"
 expect "$(get /fuel)" '"count":5' "fuel list"
+
+# Item 8c: safety limits (OSM via a fake Overpass, kept 30 days) + alert log
+OPORT=8095; php -S 127.0.0.1:$OPORT "$HERE/tests/fake_overpass.php" >/dev/null 2>&1 & OPID=$!; sleep 1
+echo "<?php return ['early_access_phones' => ['8637554387'], 'storage_dir' => '$STORE', 'overpass_url' => 'http://127.0.0.1:$OPORT/',
+  'speed_zones' => [['name' => 'MG Marg', 'lat' => 27.3289, 'lng' => 88.6122, 'radius_m' => 200, 'limit' => 20]]];" > "$CFG"
+L=$(get /safety/limits)
+expect "$L" '"points":\[\[27.33,88.61,40\],\[27.3309,88.61,40\],\[27.3318,88.61,40\],\[27.33225,88.61,40\]\]' "a point every 100 m; 10 km/h and mph roads skipped"
+expect "$L" '"zones":\[{"name":"MG Marg","lat":27.3289,"lng":88.6122,"radius_m":200,"limit":20}\]' "corrections from config"
+expect "$L" '"defaults":{"hill":40,"plain":60,"hill_altitude_m":400' "default limits"
+expect "$L" '"osm_date":"2026-12-04T06:50:27Z"' "OSM data date"
+kill $OPID; sleep 0.3
+expect "$(get /safety/limits)" '27.3318,88.61,40' "kept copy used when Overpass is down"
+expect "$(curl -s -X POST $U/safety/event -H "$A" -d '{"kind":"nap"}')" INVALID_INPUT "unknown alert refused"
+expect "$(curl -s -X POST $U/safety/event -H "$A" -d '{"kind":"speeding","speed":58.4,"limit":40,"lat":27.33,"lng":88.61,"at":"2026-01-01T00:00:00Z"}')" '"saved":true' "alert saved"
+AT=$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ); WANT=$(TZ=Asia/Kolkata date -d '-2 hours' '+%Y-%m-%d %H:%M')
+expect "$(curl -s -X POST $U/safety/event -H "$A" -d "{\"kind\":\"long_drive\",\"minutes\":245,\"at\":\"$AT\"}")" '"saved":true' "long drive saved"
+expect "$(mysql -uroot -N $DB -e "SELECT CONCAT_WS('|', kind, speed, speed_limit, minutes) FROM app_safety_events ORDER BY id")" 'speeding|58.4|40.0' "speeding stored"
+expect "$(mysql -uroot -N $DB -e "SELECT happened_at FROM app_safety_events WHERE kind='long_drive'")" "$WANT" "offline alert keeps when it happened (UTC from the phone -> IST)"
+expect "$(mysql -uroot -N $DB -e "SELECT happened_at > NOW() - INTERVAL 1 DAY FROM app_safety_events WHERE kind='speeding'")" 1 "unbelievable time replaced by now"
 echo "checklist http test: all checks passed"

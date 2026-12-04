@@ -114,3 +114,10 @@ Files: `calls-v1/src/Core.php` (ratings print as 4.7, not 4.7000000000000002), `
 1. SQL on `wizzride_wizzrnb5_dbtest`: `calls-v1/migrations/2026_12_04_007_fuel.sql` (undo: `2026_12_04_007_fuel.undo.sql`). Run it before the files.
 2. Files: `captain-v1/index.php`, `captain-v1/src/Fuel.php` (new), `captain-v1/src/Checklist.php`.
 3. Fills also update `daily_vehicle_mileage` for owner 136 cars (config `mileage_owner_id`), like the old app.
+
+## Upload 13 — safety alerts (item 8c)
+
+1. SQL on `wizzride_wizzrnb5_dbtest`: `calls-v1/migrations/2026_12_04_008_safety.sql` (undo: `2026_12_04_008_safety.undo.sql`). Run it before the files.
+2. Files: `captain-v1/index.php`, `captain-v1/src/Safety.php` (new).
+3. The first `GET /safety/limits` fetches OpenStreetMap speed limits from Overpass (up to a minute) and keeps them in `captain-v1/storage/osm_speed_limits.json` for 30 days.
+4. Optional config (`calls-v1/config/local.production.php`): `speed_zones` = [['name' => 'MG Marg', 'lat' => 27.3289, 'lng' => 88.6122, 'radius_m' => 200, 'limit' => 20]] to correct a limit; `speed_default_hill` (40), `speed_default_plain` (60), `hill_altitude_m` (400), `speed_over_by` (5), `drive_hours` (4), `break_minutes` (15).
