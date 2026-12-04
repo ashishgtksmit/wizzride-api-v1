@@ -173,6 +173,7 @@ function app_run(string $service, array $routes): void
 {
     ini_set('display_errors', '0');
     ini_set('log_errors', '1');
+    ini_set('serialize_precision', '-1'); // 4.7 stays 4.7 in JSON (the server's php.ini prints 17 digits)
     date_default_timezone_set('Asia/Kolkata');
     set_exception_handler(static function (Throwable $e) use ($service): void {
         error_log($service . ' unhandled ' . get_class($e) . ' [' . $e->getCode() . ']');

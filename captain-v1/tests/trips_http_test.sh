@@ -52,7 +52,7 @@ J
 echo "<?php return ['early_access_phones' => ['8637554387'], 'legacy_api' => 'http://127.0.0.1:$LPORT/'];" > "$CFG"
 
 FAKE_LEGACY_STATE="$STATE" php -S 127.0.0.1:$LPORT "$HERE/tests/fake_legacy.php" >/dev/null 2>&1 & LPID=$!
-SS_V2_LEGACY_DBCON_PATH="$SSCON" APP_API_CONFIG="$CFG" APP_API_CALL_LOG="$CALLS" php -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
+SS_V2_LEGACY_DBCON_PATH="$SSCON" APP_API_CONFIG="$CFG" APP_API_CALL_LOG="$CALLS" php -d serialize_precision=17 -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
 trap 'kill $PID $LPID 2>/dev/null; rm -f "$STATE" "$CALLS" "$CFG" "$SSCON" "$ROOT/dbcon.php" "$ROOT/dbconfb.php"' EXIT; sleep 1
 U=http://127.0.0.1:$PORT
 post() { curl -s -X POST "$U$1" -H 'Content-Type: application/json' -H "Authorization: Bearer ${3:-$TOK}" -d "$2"; }
@@ -146,6 +146,7 @@ expect "$M" '"label":"RC book","expiry":null,"days_left":null,"state":"missing"'
 R=$(get /me/ratings)
 expect "$R" '"count":2' "only this driver's ratings"
 expect "$R" '"behaviour":4.5' "behaviour average"
+expect "$R" '"overall":4.3,' "short decimals even when the server prints 17 digits"
 expect "$R" '"comment":"Very safe driving"' "comments"
 expect "$R" '"name":"Ravi"' "first names only"
 reject "$R" 9800000001 "no passenger phones in ratings"

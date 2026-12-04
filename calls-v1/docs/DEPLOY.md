@@ -104,3 +104,7 @@ Endpoints: `GET /me`, `GET /me/ratings`, `GET /leave`, `POST /leave` (through th
 
 1. SQL on `wizzride_wizzrnb5_dbtest`: `calls-v1/migrations/2026_12_04_006_wall.sql` (undo: `2026_12_04_006_wall.undo.sql`). Run it before the files.
 2. Files: `captain-v1/index.php`, `captain-v1/src/Wall.php` (new), `calls-v1/config/local.production.php` (now has `wall_secret` + `wall_moderator_email`).
+
+## Upload 11 — short decimals + emergency contact fix (no SQL)
+
+Files: `calls-v1/src/Core.php` (ratings print as 4.7, not 4.7000000000000002), `captain-v1/src/Profile.php`.

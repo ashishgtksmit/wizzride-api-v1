@@ -54,7 +54,8 @@ function cap_me(): void
         'joined' => $d['joiningDate'] ?? null,
         'licence_no' => $d['drivingLicense'] ?? null,
         'blood_group' => $d['bloodGroup'] ?? null,
-        'emergency_contact' => trim(($d['emergencycontactname'] ?? '') . (($d['emergencycontactrelation'] ?? '') !== '' ? ' (' . $d['emergencycontactrelation'] . ')' : '')) ?: null,
+        'emergency_contact' => trim((string) ($d['emergencycontactname'] ?? '')) === '' ? null
+            : trim($d['emergencycontactname'] . (trim((string) ($d['emergencycontactrelation'] ?? '')) !== '' ? ' (' . trim($d['emergencycontactrelation']) . ')' : '')),
         'car' => $car === null ? null : ['number' => strtoupper(trim((string) $car['car_number'])), 'type' => trim((string) $car['car_type'])],
         'documents' => $docs,
     ]);
