@@ -16,6 +16,7 @@ require_once __DIR__ . '/src/Profile.php';
 require_once __DIR__ . '/src/Wall.php';
 require_once __DIR__ . '/src/Fuel.php';
 require_once __DIR__ . '/src/Safety.php';
+require_once __DIR__ . '/src/Gps.php';
 
 /** Wraps a handler that changes data: refused for view-only test logins (config view_only_logins). */
 function cap_write(callable $handler): Closure

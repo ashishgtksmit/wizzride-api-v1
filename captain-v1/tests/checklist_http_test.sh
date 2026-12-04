@@ -18,6 +18,7 @@ mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_004_checklist.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_03_005_face.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_007_fuel.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_008_safety.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_009_car_gps.sql"
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE');
   SET @d = LAST_INSERT_ID();
   INSERT INTO car_details (car_id, car_type, rate, car_number, R_ID, driver_id, owner_id, image_path, STATUS) VALUES (1,'Innova',0,'sk01p1234',1,@d,1,'','ACTIVE');
@@ -34,7 +35,8 @@ open('$IMG/not.jpg','w').write('not an image')"
 FAKE_LEGACY_STATE="$STATE" php -S 127.0.0.1:$LPORT "$HERE/tests/fake_legacy.php" >/dev/null 2>&1 & LPID=$!
 FAKE_AWS_LOG="$ALOG" php -S 127.0.0.1:$APORT "$HERE/tests/fake_aws.php" >/dev/null 2>&1 & APID=$!
 APP_API_CONFIG="$CFG" php -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
-trap 'kill $PID $LPID $APID 2>/dev/null; rm -rf "$CFG" "$STORE" "$IMG" "$STATE" "$ALOG" "$ROOT/dbcon.php"' EXIT; sleep 1
+trap 'kill $PID $LPID $APID 2>/dev/null; rm -rf "$CFG" "$STORE" "$IMG" "$STATE" "$ALOG" "$ROOT/dbcon.php"' EXIT
+for p in $PORT $LPORT $APORT; do for i in $(seq 50); do curl -s -o /dev/null http://127.0.0.1:$p/ && break; sleep 0.1; done; done # servers up
 U=http://127.0.0.1:$PORT; A="Authorization: Bearer $TOK"
 get() { curl -s "$U$1" -H "$A"; }
 form() { local p=$1; shift; curl -s -X POST "$U$p" -H "$A" "$@"; }
@@ -144,7 +146,8 @@ echo "<?php return ['early_access_phones' => ['8637554387'], 'storage_dir' => '$
 L=$(get /safety/limits)
 expect "$L" '"points":\[\[27.33,88.61,40\],\[27.3309,88.61,40\],\[27.3318,88.61,40\],\[27.33225,88.61,40\]\]' "a point every 100 m; 10 km/h and mph roads skipped"
 expect "$L" '"zones":\[{"name":"MG Marg","lat":27.3289,"lng":88.6122,"radius_m":200,"limit":20}\]' "corrections from config"
-expect "$L" '"defaults":{"hill":40,"plain":60,"hill_altitude_m":400' "default limits"
+expect "$L" '"defaults":{"hill":40,"plain":60,"over_by":5' "default limits"
+expect "$L" '"hill_areas":\[\[26.8,87.95,27.15,88.45\]' "hill areas"
 expect "$L" '"osm_date":"2026-12-04T06:50:27Z"' "OSM data date"
 kill $OPID; sleep 0.3
 expect "$(get /safety/limits)" '27.3318,88.61,40' "kept copy used when Overpass is down"
@@ -155,4 +158,39 @@ expect "$(curl -s -X POST $U/safety/event -H "$A" -d "{\"kind\":\"long_drive\",\
 expect "$(mysql -uroot -N $DB -e "SELECT CONCAT_WS('|', kind, speed, speed_limit, minutes) FROM app_safety_events ORDER BY id")" 'speeding|58.4|40.0' "speeding stored"
 expect "$(mysql -uroot -N $DB -e "SELECT happened_at FROM app_safety_events WHERE kind='long_drive'")" "$WANT" "offline alert keeps when it happened (UTC from the phone -> IST)"
 expect "$(mysql -uroot -N $DB -e "SELECT happened_at > NOW() - INTERVAL 1 DAY FROM app_safety_events WHERE kind='speeding'")" 1 "unbelievable time replaced by now"
+
+# Car GPS (WheelsEye): the minute job, speeding / long drive from the car, phone far from the car, meter vs GPS km
+WPORT=8094; WE=$(mktemp); trap 'rm -f "$WE"' RETURN 2>/dev/null || true
+FAKE_WE_FILE="$WE" php -S 127.0.0.1:$WPORT "$HERE/tests/fake_wheelseye.php" >/dev/null 2>&1 & WPID=$!; sleep 1
+echo "<?php return ['early_access_phones' => ['8637554387'], 'storage_dir' => '$STORE', 'overpass_url' => 'http://127.0.0.1:1/',
+  'wheelseye_url' => 'http://127.0.0.1:$WPORT/currentLoc'];" > "$CFG"
+we() { python3 -c "import json,sys,time; n=int(time.time()); print(json.dumps([{'vehicleNumber':v[0],'latitude':v[1],'longitude':v[2],'speed':v[3],'ignition':True,'dttimeInEpoch':n-v[4]} for v in json.loads(sys.argv[1])]))" "$1" > "$WE"; }
+job() { APP_API_CONFIG="$CFG" php "$HERE/bin/car_gps.php"; }
+gpsrow() { mysql -uroot -N $DB -e "SELECT CONCAT_WS('|', driver_id, km, over_count, speeding_count, last_speed) FROM app_car_gps_day WHERE car_number='SK01P1234'"; }
+mysql -uroot $DB -e "DELETE FROM app_safety_events"
+we '[["SK 01 P 1234", 27.3400, 88.6200, 50, 120], ["WB76B0000", 26.70, 88.42, 30, 3000]]'
+expect "$(job)" '"cars":1' "job: our car read, a 50-min-old reading skipped"
+expect "$(gpsrow)" '|0.00|1|0|50.0' "first reading over the hill limit (40+5): not speeding yet"
+we '[["SK01P1234", 27.3445, 88.6200, 52, 60]]'; job >/dev/null
+expect "$(gpsrow)" '|0.50|2|1|52.0' "second reading in a row over: speeding logged; ~500 m added"
+expect "$(mysql -uroot -N $DB -e "SELECT CONCAT_WS('|', source, kind, speed, speed_limit, car_number) FROM app_safety_events")" 'car|speeding|52.0|40.0|SK01P1234' "car speeding event"
+expect "$(job)" '"cars":0' "same reading again: nothing to do"
+expect "$(get /checklist/today)" '"car_alerts":{"speeding":1,"long_drive":0}' "Home shows today's car GPS alerts"
+expect "$(get /checklist/today)" '"car_gps":{"km":0.5,"last_at":' "today's car GPS km on the checklist"
+mysql -uroot $DB -e "UPDATE app_car_gps_day SET drive_start = NOW() - INTERVAL 245 MINUTE, last_moving = NOW() - INTERVAL 2 MINUTE"
+we '[["SK01P1234", 27.3450, 88.6200, 30, 30]]'; job >/dev/null
+expect "$(mysql -uroot -N $DB -e "SELECT CONCAT_WS('|', kind, ROUND(minutes)) FROM app_safety_events WHERE kind='long_drive'")" 'long_drive|24' "4 h without a break logged"
+mysql -uroot $DB -e "DELETE FROM app_safety_events WHERE kind='long_drive'; UPDATE app_car_gps_day SET drive_start = NOW() - INTERVAL 245 MINUTE, last_moving = NOW() - INTERVAL 20 MINUTE, long_drive_at = NULL, last_at = NOW() - INTERVAL 5 MINUTE"
+we '[["SK01P1234", 27.3460, 88.6200, 30, 20]]'; job >/dev/null
+expect "$(mysql -uroot -N $DB -e "SELECT COUNT(*) FROM app_safety_events WHERE kind='long_drive'")" 0 "a 15-min stop resets the driving clock"
+# phone far from the car (car reading is fresh)
+mysql -uroot $DB -e "DELETE FROM app_odometer; DELETE FROM app_checklist"
+expect "$(form /checklist/vehicle -F "items=$ITEMS" -F front=@$IMG/a.jpg -F back=@$IMG/a.jpg -F left=@$IMG/a.jpg -F right=@$IMG/a.jpg -F lat=27.3460 -F lng=88.6200)" '"vehicle":true' "vehicle check at the car"
+expect "$(mysql -uroot -N $DB -e "SELECT IFNULL(far_from_car,'-') FROM app_checklist")" '-' "at the car: no flag"
+form /checklist/vehicle -F "items=$ITEMS" -F front=@$IMG/a.jpg -F back=@$IMG/a.jpg -F left=@$IMG/a.jpg -F right=@$IMG/a.jpg -F lat=27.40 -F lng=88.62 >/dev/null
+expect "$(mysql -uroot -N $DB -e "SELECT far_from_car FROM app_checklist")" 'vehicle 6[0-9][0-9][0-9]m' "6 km away: allowed but flagged"
+expect "$(form /odometer -F kind=start -F reading=52500 -F source=ocr -F photo=@$IMG/a.jpg -F lat=27.40 -F lng=88.62)" '"flag":"far_6' "start reading far from the car flagged"
+mysql -uroot $DB -e "UPDATE app_car_gps_day SET km = 60"
+expect "$(form /odometer -F kind=end -F reading=52600 -F source=ocr -F photo=@$IMG/a.jpg)" '"flag":"gps_60km"' "meter 100 km vs GPS 60 km: flagged"
+kill $WPID
 echo "checklist http test: all checks passed"

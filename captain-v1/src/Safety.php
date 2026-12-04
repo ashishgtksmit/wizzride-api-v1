@@ -4,9 +4,9 @@
  * Item 8c: safety alerts. The phone does the watching (speed vs limit, 4 h of driving without a break);
  * the server gives it the limits and keeps a log of alerts for the weekly digest.
  *
- * Limits: OpenStreetMap maxspeed roads in the Sikkim/North Bengal box (points every 100 m, fetched from
- * Overpass and kept for 30 days in storage/), corrections from config speed_zones, and defaults
- * (40 km/h on hill roads, 60 on plains; hill = GPS altitude at or above hill_altitude_m).
+ * Limits: OpenStreetMap maxspeed roads in our areas (points every 100 m, fetched from Overpass and kept for
+ * 30 days in storage/), corrections from config speed_zones, and defaults (40 km/h inside a hill area,
+ * 60 outside; config hill_areas). The same rule is used by the phone and by the car GPS job (Gps.php).
  */
 
 declare(strict_types=1);
@@ -16,7 +16,10 @@ if (PHP_SAPI !== 'cli' && realpath((string) ($_SERVER['SCRIPT_FILENAME'] ?? ''))
     exit;
 }
 
-const CAP_SAFETY_BBOX = '26.55,87.95,28.15,89.05'; // south,west,north,east: Siliguri plains to North Sikkim
+// south,west,north,east: Siliguri plains to North Sikkim; Guwahati to the Shillong plateau
+const CAP_SAFETY_BOXES = ['26.55,87.95,28.15,89.05', '25.10,89.80,26.40,92.90'];
+// Darjeeling hills (Sukna/Mirik/Kurseong up), Kalimpong + Sikkim (Sevoke northwards), Shillong plateau
+const CAP_HILL_AREAS = [[26.80, 87.95, 27.15, 88.45], [26.92, 88.40, 28.20, 89.00], [25.20, 90.80, 25.95, 92.80]];
 const CAP_SAFETY_EVENTS_PER_DAY = 50;
 
 /** Equirectangular distance in metres; plenty for 100 m spacing. */
@@ -64,13 +67,14 @@ function cap_osm_points(array $ways): array
 /** OSM points, refreshed from Overpass at most every 30 days; the old copy is used if Overpass is down. */
 function cap_osm_limits(): array
 {
-    $file = cap_storage_root() . '/osm_speed_limits.json';
+    $file = cap_storage_root() . '/osm_speed_limits_v2.json'; // v2: Assam + Meghalaya added
     $old = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
     if (is_array($old) && filemtime($file) > time() - 30 * 86400) {
         return $old;
     }
     $url = (string) (app_config()['overpass_url'] ?? 'https://overpass-api.de/api/interpreter');
-    $q = '[out:json][timeout:90];way["highway"]["maxspeed"](' . CAP_SAFETY_BBOX . ');out tags geom;';
+    $q = '[out:json][timeout:120];(' . implode('', array_map(static fn ($b) => 'way["highway"]["maxspeed"](' . $b . ');', CAP_SAFETY_BOXES))
+        . ');out tags geom;';
     ignore_user_abort(true); // the first fetch can take a minute; finish and keep it even if the phone gives up
     $ch = curl_init($url);
     curl_setopt_array($ch, [CURLOPT_POST => true, CURLOPT_POSTFIELDS => http_build_query(['data' => $q]),
@@ -92,22 +96,60 @@ function cap_osm_limits(): array
     return $data;
 }
 
-/** GET /safety/limits — everything the phone needs to check speed, saved on the phone for offline use. */
-function cap_safety_limits(): void
+/** All the speed rules in one array: sent to the phone, and used by the car GPS job. */
+function cap_safety_payload(): array
 {
-    app_require_driver();
     $c = app_config();
     $osm = cap_osm_limits();
-    Response::success([
+    return [
         'defaults' => ['hill' => (int) ($c['speed_default_hill'] ?? 40), 'plain' => (int) ($c['speed_default_plain'] ?? 60),
-            'hill_altitude_m' => (int) ($c['hill_altitude_m'] ?? 400), 'over_by' => (int) ($c['speed_over_by'] ?? 5),
-            'drive_hours' => (float) ($c['drive_hours'] ?? 4), 'break_minutes' => (int) ($c['break_minutes'] ?? 15)],
+            'over_by' => (int) ($c['speed_over_by'] ?? 5), 'drive_hours' => (float) ($c['drive_hours'] ?? 4),
+            'break_minutes' => (int) ($c['break_minutes'] ?? 15)],
+        'hill_areas' => $c['hill_areas'] ?? CAP_HILL_AREAS, // [[south, west, north, east], ...]
         // corrections win over OSM: [{name, lat, lng, radius_m, limit}]
         'zones' => array_values(array_map(static fn (array $z) => ['name' => (string) ($z['name'] ?? ''), 'lat' => (float) $z['lat'],
             'lng' => (float) $z['lng'], 'radius_m' => (int) ($z['radius_m'] ?? 300), 'limit' => (int) $z['limit']], $c['speed_zones'] ?? [])),
         'osm_date' => $osm['date'],
         'points' => $osm['points'],
-    ]);
+    ];
+}
+
+/** The limit at a place: correction zone, else the nearest OSM road point within 60 m, else hill/plain default. */
+function cap_limit_at(array $p, float $lat, float $lng): int
+{
+    foreach ($p['zones'] as $z) {
+        if (cap_metres($lat, $lng, $z['lat'], $z['lng']) <= $z['radius_m']) {
+            return $z['limit'];
+        }
+    }
+    $best = 60.0;
+    $limit = null;
+    foreach ($p['points'] as [$plat, $plng, $plim]) {
+        if (abs($plat - $lat) > 0.001 || abs($plng - $lng) > 0.001) {
+            continue; // ~100 m box first: cheap
+        }
+        $d = cap_metres($lat, $lng, (float) $plat, (float) $plng);
+        if ($d <= $best) {
+            $best = $d;
+            $limit = (int) $plim;
+        }
+    }
+    if ($limit !== null) {
+        return $limit;
+    }
+    foreach ($p['hill_areas'] as [$s, $w, $n, $e]) {
+        if ($lat >= $s && $lat <= $n && $lng >= $w && $lng <= $e) {
+            return $p['defaults']['hill'];
+        }
+    }
+    return $p['defaults']['plain'];
+}
+
+/** GET /safety/limits — everything the phone needs to check speed, saved on the phone for offline use. */
+function cap_safety_limits(): void
+{
+    app_require_driver();
+    Response::success(cap_safety_payload());
 }
 
 /** POST /safety/event {kind: speeding|long_drive, speed, limit, lat, lng, minutes, at} — for the weekly digest. */
@@ -129,8 +171,8 @@ function cap_safety_event(): void
     if ((int) $today['n'] >= CAP_SAFETY_EVENTS_PER_DAY) {
         Response::success(['saved' => false]); // enough for the digest; don't fill the table
     }
-    app_query('INSERT INTO app_safety_events (driver_id, kind, happened_at, speed, speed_limit, lat, lng, minutes, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', 'issddddds', [(int) $driver['driver_id'], $kind, $at, $num('speed', 0, 250),
+    app_query("INSERT INTO app_safety_events (driver_id, kind, happened_at, speed, speed_limit, lat, lng, minutes, created_at, source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'phone')", 'issddddds', [(int) $driver['driver_id'], $kind, $at, $num('speed', 0, 250),
         $num('limit', 0, 150), $num('lat', -90, 90), $num('lng', -180, 180), $num('minutes', 0, 2000), cap_now()->format('Y-m-d H:i:s')]);
     Response::success(['saved' => true]);
 }

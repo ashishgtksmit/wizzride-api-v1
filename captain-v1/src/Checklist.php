@@ -93,6 +93,8 @@ function cap_checklist_state(array $driver): array
         'last_reading' => cap_last_reading($car),
         'selfie_match' => $row['selfie_match'] ?? null,
         'ready' => $selfie && $vehicle && $odo['start'] !== null,
+        'car_alerts' => cap_car_alerts_today($driver), // from the car's GPS, even when the app was closed
+        'car_gps' => cap_car_gps_today($car['number'] ?? null), // null if the car isn't in WheelsEye
     ];
 }
 
@@ -269,6 +271,7 @@ function cap_checklist_selfie(): void
     if ($match === 'unverified' && $before !== 'unverified') {
         cap_face_alert($driver);
     }
+    cap_note_far($driver, 'selfie');
     Response::success(cap_checklist_state($driver));
 }
 
@@ -288,7 +291,18 @@ function cap_checklist_vehicle(): void
     cap_ensure_row($driver);
     app_query('UPDATE app_checklist SET vehicle_photos = ?, vehicle_items = ?, vehicle_at = NOW() WHERE driver_id = ? AND day = ?',
         'ssis', [json_encode($photos), json_encode($items), (int) $driver['driver_id'], cap_today()]);
+    cap_note_far($driver, 'vehicle');
     Response::success(cap_checklist_state($driver));
+}
+
+/** Phone more than 300 m from the car's GPS: noted for the weekly digest, never blocks (decided 2026-12-04). */
+function cap_note_far(array $driver, string $step): void
+{
+    $m = cap_far_from_car(cap_car($driver)['number'] ?? null, $_POST['lat'] ?? null, $_POST['lng'] ?? null);
+    if ($m !== null) {
+        app_query("UPDATE app_checklist SET far_from_car = LEFT(CONCAT_WS(', ', far_from_car, ?), 60) WHERE driver_id = ? AND day = ?",
+            'sis', ["$step {$m}m", (int) $driver['driver_id'], cap_today()]);
+    }
 }
 
 /** POST /checklist/skip — the 1-a-week pass when the camera is broken (selfie + vehicle photos). */
@@ -342,7 +356,17 @@ function cap_odometer(): void
     } elseif ($kind === 'end' && $reading - $floor > 1000) {
         $flag = 'day_' . ($reading - $floor) . 'km';
     }
-    // shortcut: no GPS-distance cross-check yet (needs trip tracking); flags above go to the weekly digest
+    $flags = $flag === null ? [] : [$flag];
+    $car = $state['car']['number'] ?? null;
+    if ($kind === 'start' && ($m = cap_far_from_car($car, $_POST['lat'] ?? null, $_POST['lng'] ?? null)) !== null) {
+        $flags[] = "far_{$m}m";
+    }
+    // end: the meter's km vs the car GPS km; GPS under-counts hairpins, so 25% for now (review after 2 weeks)
+    $gps = $kind === 'end' ? cap_car_gps_km($car) : null;
+    if ($gps !== null && $gps >= 5 && abs(($reading - $floor) - $gps) / $gps > (float) (app_config()['gps_km_tolerance'] ?? 0.25)) {
+        $flags[] = 'gps_' . round($gps) . 'km';
+    }
+    $flag = $flags === [] ? null : substr(implode(',', $flags), 0, 60);
 
     // The camera pass also covers the odometer photo; otherwise a live photo is required.
     $photo = !empty($_FILES['photo']) || !$state['skipped'] ? cap_save_photo('photo', (int) $driver['driver_id'], "odo_$kind") : null;
