@@ -79,6 +79,7 @@ function cap_aws_compare_faces(string $sourceBytes, string $targetBytes): ?float
     $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
     $json = is_string($res) ? json_decode($res, true) : null;
+    $GLOBALS['cap_aws_error'] = $code === 200 ? null : (is_array($json) ? (string) ($json['__type'] ?? "HTTP $code") : "HTTP $code");
     if ($code !== 200 || !is_array($json)) {
         error_log('captain aws CompareFaces failed: HTTP ' . $code . ' ' . (is_array($json) ? ($json['__type'] ?? '') : ''));
         return null;
@@ -88,4 +89,17 @@ function cap_aws_compare_faces(string $sourceBytes, string $targetBytes): ?float
         $best = max($best, (float) ($m['Similarity'] ?? 0));
     }
     return $best;
+}
+
+/** GET /face/check (logged-in driver): does AWS accept our key? A blank image must come back as "no face". */
+function cap_face_check(): void
+{
+    app_require_driver();
+    if (!cap_aws_ready()) {
+        Response::success(['aws' => 'not_set_up']);
+    }
+    $blank = base64_decode('/9j/4AAQSkZJRgABAQEAYABgAAD//gA7Q1JFQVRPUjogZ2QtanBlZyB2MS4wICh1c2luZyBJSkcgSlBFRyB2ODApLCBxdWFsaXR5ID0gNTAK/9sAQwAQCwwODAoQDg0OEhEQExgoGhgWFhgxIyUdKDozPTw5Mzg3QEhcTkBEV0U3OFBtUVdfYmdoZz5NcXlwZHhcZWdj/9sAQwEREhIYFRgvGhovY0I4QmNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2Nj/8AAEQgAIAAgAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/aAAwDAQACEQMRAD8A8/ooooAKKKKACiiigAooooA//9k='); // 32x32 black JPEG
+    cap_aws_compare_faces($blank, $blank);
+    $err = (string) ($GLOBALS['cap_aws_error'] ?? '');
+    Response::success(['aws' => str_contains($err, 'InvalidParameter') ? 'ok' : ($err === '' ? 'ok' : $err)]);
 }

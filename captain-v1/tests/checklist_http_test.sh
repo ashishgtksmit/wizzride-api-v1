@@ -110,6 +110,8 @@ expect "$(grep -o 'not verified twice' "$STATE" | wc -l)" 1 "retake the same day
 : > "$ALOG"
 expect "$(sel a.jpg)" '"selfie_match":"ok"' "same face matches the reference later"
 expect "$(calls)" 1 "stops paying once matched"
+expect "$(get /face/check)" '"aws":"ok"' "AWS key check"
 echo "<?php return ['early_access_phones' => ['8637554387'], 'storage_dir' => '$STORE', 'legacy_api' => 'http://127.0.0.1:$LPORT/', 'driver_docs_dir' => '$DOCS'];" > "$CFG"
 expect "$(sel b.jpg)" '"selfie_match":"unchecked"' "AWS not set up: saved unchecked, never blocks"
+expect "$(get /face/check)" '"aws":"not_set_up"' "AWS key check says not set up"
 echo "checklist http test: all checks passed"

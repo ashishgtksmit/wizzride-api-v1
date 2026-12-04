@@ -33,6 +33,7 @@ app_run('captain-v1', [
     ['POST', '/trips/no-show', cap_write('cap_trips_no_show')],
     ['POST', '/trips/call', cap_write('cap_trips_call')],
     ['GET', '/checklist/today', 'cap_checklist_today'],
+    ['GET', '/face/check', 'cap_face_check'],
     ['POST', '/checklist/selfie', cap_write('cap_checklist_selfie')],
     ['POST', '/checklist/vehicle', cap_write('cap_checklist_vehicle')],
     ['POST', '/checklist/skip', cap_write('cap_checklist_skip')],
