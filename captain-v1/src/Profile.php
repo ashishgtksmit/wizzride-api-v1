@@ -174,9 +174,18 @@ function cap_sos(): void
     } catch (Throwable $ex) {
         $trip = '<br>(trips could not be loaded)';
     }
-    $map = $lat !== null && $lng !== null && abs($lat) <= 90 && abs($lng) <= 180
+    $hasLoc = $lat !== null && $lng !== null && abs($lat) <= 90 && abs($lng) <= 180;
+    $map = $hasLoc
         ? '<br>Location: https://maps.google.com/?q=' . round($lat, 6) . ',' . round($lng, 6) : '<br>Location: not shared';
     [$title, $what] = CAP_SOS[$kind];
+    try { // for the weekly digest; points and refreshers only count 'speeding' / 'long_drive'
+        app_query("INSERT INTO app_safety_events (driver_id, kind, happened_at, lat, lng, created_at, source, car_number)
+            VALUES (?, ?, ?, ?, ?, ?, 'phone', ?)", 'issddss', [(int) $driver['driver_id'], "sos_$kind", cap_now()->format('Y-m-d H:i:s'),
+            $hasLoc ? $lat : null, $hasLoc ? $lng : null,
+            cap_now()->format('Y-m-d H:i:s'), $car['number'] ?? null]);
+    } catch (Throwable $ex) {
+        error_log('captain sos log failed: ' . $ex->getMessage()); // never stop the SOS email
+    }
     cap_legacy('sendemail', [
         'message' => 'ATTENTION Team !!! <br><br><br>Wizzride driver ' . $e($name) . ' ' . $what . '.<br><br>'
             . 'Driver: ' . $e($name) . ' (ID ' . (int) $driver['driver_id'] . ')<br>Phone: ' . $e(cap_driver_phone($driver))
