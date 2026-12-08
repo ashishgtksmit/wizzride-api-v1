@@ -191,3 +191,32 @@ function app_health(string $service): callable
         Response::success(['service' => $service, 'version' => APP_API_VERSION]);
     };
 }
+
+/**
+ * Exotel masked call: rings $from first, then connects $to; each sees only the Wizzride number.
+ * Returns false when Exotel refuses. Throws when calling is not set up.
+ */
+function app_exotel_connect(string $from, string $to): bool
+{
+    $log = getenv('APP_API_CALL_LOG'); // tests only
+    if (is_string($log) && $log !== '') {
+        file_put_contents($log, "$from $to\n", FILE_APPEND);
+        return true;
+    }
+    $ex = (array) (app_config()['exotel'] ?? []);
+    if (($ex['caller_id'] ?? '') === '') {
+        throw new RuntimeException('exotel not configured');
+    }
+    $ch = curl_init('https://' . ($ex['subdomain'] ?? 'api.exotel.com') . '/v1/Accounts/' . $ex['sid'] . '/Calls/connect');
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_POSTFIELDS => http_build_query(['From' => '0' . $from, 'To' => '0' . $to, 'CallerId' => $ex['caller_id'], 'TimeLimit' => 900, 'Record' => 'false']),
+        CURLOPT_HTTPHEADER => ['Accept: application/json'],
+        CURLOPT_USERPWD => $ex['api_key'] . ':' . $ex['api_token'],
+        CURLOPT_TIMEOUT => 20,
+    ]);
+    $ok = curl_exec($ch) !== false && curl_getinfo($ch, CURLINFO_HTTP_CODE) < 300;
+    curl_close($ch);
+    return $ok;
+}

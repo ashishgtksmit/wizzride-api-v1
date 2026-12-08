@@ -1,7 +1,7 @@
 <?php
 
 /**
- * Driver login: phone + OTP checked on the server, a 30-day token, one phone per driver.
+ * Driver and customer login: phone + OTP checked on the server, a 30-day token, one phone per user.
  *
  * Uses its OWN table app_otp on purpose: the old otp_store is readable through the old
  * signup/otpcall page (it returns the code), so codes from there must never log anyone in here.
@@ -97,20 +97,9 @@ function app_send_otp_sms(string $phone, string $code): void
     }
 }
 
-/** POST /auth/driver/otp {phone} */
-function app_driver_request_otp(): void
+/** Rate limits, stores a hashed code, sends the SMS to $sendTo. Stops the request on any error. */
+function app_otp_issue(string $phone, string $sendTo): void
 {
-    $phone = app_normalize_phone((string) (app_json_body()['phone'] ?? ''));
-    if ($phone === null) {
-        Response::error('INVALID_PHONE', 'Enter a valid 10-digit mobile number.', 422);
-    }
-    if (app_find_active_driver($phone) === null) {
-        Response::error('NOT_A_DRIVER', 'This number is not registered as an active Wizzride captain.', 404);
-    }
-    if (!app_has_early_access($phone)) {
-        Response::error('NOT_YET_AVAILABLE', 'The new captain app is not open for this number yet.', 403);
-    }
-
     $today = date('Y-m-d');
     $row = app_query('SELECT UNIX_TIMESTAMP(last_sent_at) AS last_sent, day, sent_today FROM app_otp WHERE phone = ?', 's', [$phone])[0] ?? null;
     $sentToday = $row !== null && $row['day'] === $today ? (int) $row['sent_today'] : 0;
@@ -131,16 +120,19 @@ function app_driver_request_otp(): void
         [$phone, password_hash($code, PASSWORD_DEFAULT), time() + APP_OTP_TTL, $today, $sentToday + 1]
     );
     try {
-        app_send_otp_sms(app_view_only_otp_phone($phone) ?? $phone, $code);
+        app_send_otp_sms($sendTo, $code);
     } catch (Throwable $e) {
         error_log('calls-v1 OTP SMS failed: ' . $e->getMessage());
         Response::error('SMS_FAILED', 'Could not send the OTP right now. Please try again.', 502);
     }
-    Response::success(['expires_in' => APP_OTP_TTL]);
 }
 
-/** POST /auth/driver/verify {phone, otp, device_id} → {token, driver} */
-function app_driver_verify_otp(): void
+/**
+ * Checks {phone, otp, device_id} from the body and uses the code up. Stops the request on any error.
+ *
+ * @return array{0: string, 1: string} [phone, device_id]
+ */
+function app_otp_verify(): array
 {
     $body = app_json_body();
     $phone = app_normalize_phone((string) ($body['phone'] ?? ''));
@@ -162,22 +154,80 @@ function app_driver_verify_otp(): void
         Response::error('WRONG_OTP', 'That OTP is not correct.', 401);
     }
     app_query("UPDATE app_otp SET code_hash = '' WHERE phone = ?", 's', [$phone]); // single use
+    return [$phone, $device];
+}
 
+/** One phone per user: a new login signs out every other phone of the same user. Returns the token. */
+function app_session_create(string $type, int $userId, string $device): string
+{
+    $token = bin2hex(random_bytes(32));
+    app_query('UPDATE app_sessions SET revoked_at = NOW() WHERE user_type = ? AND user_id = ? AND revoked_at IS NULL', 'si', [$type, $userId]);
+    app_query(
+        'INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
+         VALUES (?, ?, ?, ?, NOW(), NOW(), DATE_ADD(NOW(), INTERVAL ' . APP_SESSION_DAYS . ' DAY))',
+        'ssis',
+        [hash('sha256', $token), $type, $userId, $device]
+    );
+    return $token;
+}
+
+/** POST /auth/driver/otp {phone} */
+function app_driver_request_otp(): void
+{
+    $phone = app_normalize_phone((string) (app_json_body()['phone'] ?? ''));
+    if ($phone === null) {
+        Response::error('INVALID_PHONE', 'Enter a valid 10-digit mobile number.', 422);
+    }
+    if (app_find_active_driver($phone) === null) {
+        Response::error('NOT_A_DRIVER', 'This number is not registered as an active Wizzride captain.', 404);
+    }
+    if (!app_has_early_access($phone)) {
+        Response::error('NOT_YET_AVAILABLE', 'The new captain app is not open for this number yet.', 403);
+    }
+    app_otp_issue($phone, app_view_only_otp_phone($phone) ?? $phone);
+    Response::success(['expires_in' => APP_OTP_TTL]);
+}
+
+/** POST /auth/driver/verify {phone, otp, device_id} → {token, driver} */
+function app_driver_verify_otp(): void
+{
+    [$phone, $device] = app_otp_verify();
     $driver = app_find_active_driver($phone);
     if ($driver === null || !app_has_early_access($phone)) {
         Response::error('NOT_A_DRIVER', 'This number is not registered as an active Wizzride captain.', 403);
     }
-
-    // One phone per driver: logging in here signs out every other phone.
-    $token = bin2hex(random_bytes(32));
-    app_query("UPDATE app_sessions SET revoked_at = NOW() WHERE user_type = 'driver' AND user_id = ? AND revoked_at IS NULL", 'i', [(int) $driver['driver_id']]);
-    app_query(
-        "INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
-         VALUES (?, 'driver', ?, ?, NOW(), NOW(), DATE_ADD(NOW(), INTERVAL " . APP_SESSION_DAYS . ' DAY))',
-        'sis',
-        [hash('sha256', $token), (int) $driver['driver_id'], $device]
-    );
+    $token = app_session_create('driver', (int) $driver['driver_id'], $device);
     Response::success(['token' => $token, 'expires_in_days' => APP_SESSION_DAYS, 'driver' => app_driver_public($driver)]);
+}
+
+/** Customers in the in-app calling test (config early_access_customer_phones) or everyone once flags.customer_calls. */
+function app_customer_has_access(string $phone): bool
+{
+    return app_flag('customer_calls') || in_array($phone, (array) (app_config()['early_access_customer_phones'] ?? []), true);
+}
+
+/** POST /auth/customer/otp {phone}: server-checked OTP for the customer app (replaces the phone-side check for calling). */
+function app_customer_request_otp(): void
+{
+    $phone = app_normalize_phone((string) (app_json_body()['phone'] ?? ''));
+    if ($phone === null) {
+        Response::error('INVALID_PHONE', 'Enter a valid 10-digit mobile number.', 422);
+    }
+    if (!app_customer_has_access($phone)) {
+        Response::error('NOT_YET_AVAILABLE', 'In-app calling is not open for this number yet.', 403);
+    }
+    app_otp_issue($phone, $phone);
+    Response::success(['expires_in' => APP_OTP_TTL]);
+}
+
+/** POST /auth/customer/verify {phone, otp, device_id} → {token}. A customer is their phone number. */
+function app_customer_verify_otp(): void
+{
+    [$phone, $device] = app_otp_verify();
+    if (!app_customer_has_access($phone)) {
+        Response::error('NOT_YET_AVAILABLE', 'In-app calling is not open for this number yet.', 403);
+    }
+    Response::success(['token' => app_session_create('customer', (int) $phone, $device), 'expires_in_days' => APP_SESSION_DAYS]);
 }
 
 function app_bearer_token(): string
@@ -186,25 +236,17 @@ function app_bearer_token(): string
     return preg_match('/^Bearer\s+([a-f0-9]{64})$/i', trim($header), $m) === 1 ? strtolower($m[1]) : '';
 }
 
-/**
- * Every driver endpoint starts with this. Stops the request with 401/403 unless the token is
- * a live session of an ACTIVE driver who has access.
- *
- * @return array<string, mixed> the driver row
- */
-function app_require_driver(): array
+/** Live session row for the bearer token and user type, or stops the request with 401. */
+function app_session(string $type): array
 {
     $token = app_bearer_token();
     if ($token === '') {
         Response::error('UNAUTHENTICATED', 'Please log in.', 401);
     }
     $s = app_query(
-        "SELECT s.revoked_at, s.expires_at < NOW() AS expired, d.driver_id, d.driver_fname, d.driver_lname,
-                d.driver_contact, d.driver_Status
-         FROM app_sessions s JOIN driver_details d ON d.driver_id = s.user_id
-         WHERE s.token_hash = ? AND s.user_type = 'driver'",
-        's',
-        [hash('sha256', $token)]
+        'SELECT user_id, revoked_at, expires_at < NOW() AS expired FROM app_sessions WHERE token_hash = ? AND user_type = ?',
+        'ss',
+        [hash('sha256', $token), $type]
     )[0] ?? null;
     if ($s === null) {
         Response::error('UNAUTHENTICATED', 'Please log in.', 401);
@@ -215,12 +257,35 @@ function app_require_driver(): array
     if ((int) $s['expired'] === 1) {
         Response::error('SESSION_EXPIRED', 'Please log in again.', 401);
     }
-    $phone = app_normalize_phone((string) $s['driver_contact']);
-    if ($s['driver_Status'] !== 'ACTIVE' || $phone === null || !app_has_early_access($phone)) {
-        Response::error('NO_ACCESS', 'This account cannot use the captain app.', 403);
-    }
     app_query('UPDATE app_sessions SET last_used_at = NOW() WHERE token_hash = ?', 's', [hash('sha256', $token)]);
     return $s;
+}
+
+/**
+ * Every driver endpoint starts with this. Stops the request with 401/403 unless the token is
+ * a live session of an ACTIVE driver who has access.
+ *
+ * @return array<string, mixed> the driver row
+ */
+function app_require_driver(): array
+{
+    $s = app_session('driver');
+    $d = app_query('SELECT driver_id, driver_fname, driver_lname, driver_contact, driver_Status FROM driver_details WHERE driver_id = ?', 'i', [(int) $s['user_id']])[0] ?? null;
+    $phone = $d === null ? null : app_normalize_phone((string) $d['driver_contact']);
+    if ($d === null || $d['driver_Status'] !== 'ACTIVE' || $phone === null || !app_has_early_access($phone)) {
+        Response::error('NO_ACCESS', 'This account cannot use the captain app.', 403);
+    }
+    return $d;
+}
+
+/** @return string the customer's 10-digit phone */
+function app_require_customer(): string
+{
+    $phone = str_pad((string) app_session('customer')['user_id'], 10, '0', STR_PAD_LEFT);
+    if (!app_customer_has_access($phone)) {
+        Response::error('NO_ACCESS', 'In-app calling is not open for this number yet.', 403);
+    }
+    return $phone;
 }
 
 /** GET /auth/me */
@@ -232,7 +297,7 @@ function app_driver_me(): void
 /** POST /auth/logout */
 function app_logout(): void
 {
-    app_require_driver();
+    app_call_me(); // driver or customer
     app_query('DELETE FROM app_sessions WHERE token_hash = ?', 's', [hash('sha256', app_bearer_token())]); // gone, so the next call says "Please log in"
     Response::success(['logged_out' => true]);
 }

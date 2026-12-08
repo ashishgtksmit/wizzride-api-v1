@@ -1,2 +1,7 @@
 config/local.production.php
 .DS_Store
+config/*.json
+config/*.txt
+config/*.rtf
+config/*.p8
+config/*.key
