@@ -182,11 +182,11 @@ function app_call_me(bool $write = false): array
 /** The booking behind a PNR (WizzShare, else WizzBlack), or null when there is no live one. */
 function app_call_trip(string $pnr): ?array
 {
-    $r = app_query('SELECT DRIVER_CONTACT AS d, PASSENGER_NAME AS name, PASSENGER_NUMBER AS p1, PASSENGER_ALT_NUMBER AS p2,
+    $r = app_query('SELECT DRIVER_CONTACT AS d, PASSENGER_NAME AS name, PASSENGER_NUMBER AS p1, PASSENGER_ALT_NUMBER AS p2, APPID AS booker,
         TRAVEL_DATE AS dt, DEPARTURE_TIME AS t, dropStatusTimestamp AS dropped, status FROM pdf_details WHERE PNR = ? LIMIT 1', 's', [$pnr])[0] ?? null;
     if ($r === null) {
         try {
-            $r = app_query('SELECT drivernumber AS d, PASSENGER_NAME AS name, PASSENGER_NUMBER AS p1, PASSENGER_ALT_NUMBER AS p2,
+            $r = app_query('SELECT drivernumber AS d, PASSENGER_NAME AS name, PASSENGER_NUMBER AS p1, PASSENGER_ALT_NUMBER AS p2, APPID AS booker,
                 TRAVEL_DATE AS dt, DEPARTURE_TIME AS t, dropTime AS dropped, STATUS AS status FROM booking_details WHERE PNR = ? LIMIT 1', 's', [$pnr], app_fb_db())[0] ?? null;
         } catch (Throwable $e) {
             error_log('calls-v1 WizzBlack lookup failed: ' . $e->getMessage());
@@ -199,9 +199,18 @@ function app_call_trip(string $pnr): ?array
     $drop = (string) $r['dropped'] === '' ? false : strtotime((string) $r['dropped']);
     // shortcut: a trip without a drop time stays callable 12 h after departure; use the route's duration if trips run longer
     $closes = $drop !== false && $drop >= $start ? $drop + 1800 : $start + 12 * 3600;
+    // the traveller (main + alternate number) and the person who booked (app account), who may be someone else
+    $traveller = app_normalize_phone((string) $r['p1']);
+    $alt = app_normalize_phone((string) $r['p2']);
+    $alt = $alt === $traveller ? null : $alt;
+    $booker = app_normalize_phone((string) ($r['booker'] ?? ''));
+    $booker = in_array($booker, [$traveller, $alt], true) ? null : $booker;
     return [
         'driver_phone' => app_normalize_phone((string) $r['d']),
-        'customer_phones' => array_values(array_unique(array_filter([app_normalize_phone((string) $r['p1']), app_normalize_phone((string) $r['p2'])]))),
+        'traveller' => $traveller,
+        'alt' => $alt,
+        'booker' => $booker,
+        'customer_phones' => array_values(array_filter([$traveller, $alt, $booker])),
         'name' => ucwords(strtolower(trim((string) $r['name']))),
         'opens' => $start - 5400,
         'closes' => $closes,
@@ -209,11 +218,12 @@ function app_call_trip(string $pnr): ?array
 }
 
 /**
- * Checks the logged-in user may call about this PNR right now.
+ * Checks the logged-in user may call about this PNR right now. A captain calls the traveller ($to 'traveller'),
+ * or after no answer the alternate number ('alt') or the person who booked ('booker'). Customers: traveller or booker.
  *
  * @return array{driver_id:int,driver_phone:string,customer_phone:string,trip:array}
  */
-function app_call_access(array $me, string $pnr): array
+function app_call_access(array $me, string $pnr, string $to = 'traveller'): array
 {
     $trip = $pnr === '' ? null : app_call_trip($pnr);
     if ($trip === null) {
@@ -223,20 +233,26 @@ function app_call_access(array $me, string $pnr): array
         if ($trip['driver_phone'] !== $me['phone']) {
             Response::error('NOT_YOUR_TRIP', 'You can only call passengers of your own trips.', 403);
         }
-        $customer = null;
-        foreach ($trip['customer_phones'] as $p) { // ring the number that has the app, else the main one
-            if (app_query("SELECT 1 FROM app_call_devices WHERE user_type = 'customer' AND user_id = ?", 'i', [(int) $p]) !== []) {
-                $customer = $p;
-                break;
+        if ($to === 'traveller') {
+            $customer = null;
+            foreach (array_filter([$trip['traveller'], $trip['alt']]) as $p) { // ring the traveller's number that has the app, else the main one
+                if (app_query("SELECT 1 FROM app_call_devices WHERE user_type = 'customer' AND user_id = ?", 'i', [(int) $p]) !== []) {
+                    $customer = $p;
+                    break;
+                }
             }
+            $customer = $customer ?? $trip['traveller'] ?? $trip['alt'];
+        } elseif ($to === 'alt' || $to === 'booker') {
+            $customer = $trip[$to];
+        } else {
+            Response::error('INVALID_INPUT', 'Unknown number to call.', 422);
         }
-        $customer = $customer ?? ($trip['customer_phones'][0] ?? null);
         if ($customer === null) {
             Response::error('NO_NUMBER', 'This passenger has no phone number. Please call support.', 409);
         }
         $driverId = $me['id'];
     } else {
-        if (!in_array($me['phone'], $trip['customer_phones'], true)) {
+        if (!in_array($me['phone'], $trip['customer_phones'], true)) { // the traveller or the person who booked
             Response::error('NOT_YOUR_TRIP', 'You can only call the captain of your own booking.', 403);
         }
         $driver = $trip['driver_phone'] === null ? null : app_find_active_driver($trip['driver_phone']);
@@ -328,7 +344,7 @@ function app_calls_ice(): void
     Response::success(['ice_servers' => $servers]);
 }
 
-/** POST /calls/start {pnr, sdp} → rings the other side. */
+/** POST /calls/start {pnr, sdp, to?: traveller|alt|booker (captain only)} → rings the other side. */
 function app_calls_start(): void
 {
     $me = app_call_me(true);
@@ -337,10 +353,11 @@ function app_calls_start(): void
     if ($sdp === '' || strlen($sdp) > 100000) {
         Response::error('INVALID_INPUT', 'Call details are missing.', 422);
     }
-    $a = app_call_access($me, trim((string) ($b['pnr'] ?? '')));
+    $a = app_call_access($me, trim((string) ($b['pnr'] ?? '')), (string) ($b['to'] ?? 'traveller'));
     app_call_cleanup();
     $id = bin2hex(random_bytes(16));
-    $name = $me['type'] === 'driver' ? $me['name'] : ($a['trip']['name'] !== '' ? $a['trip']['name'] : 'Your passenger');
+    $rider = $a['trip']['name'] !== '' ? $a['trip']['name'] : 'Your passenger';
+    $name = $me['type'] === 'driver' ? $me['name'] : ($me['phone'] === $a['trip']['booker'] ? "Booked for $rider" : $rider);
     app_query("INSERT INTO app_calls (id, pnr, driver_id, customer_phone, caller, caller_name, state, offer_sdp, created_at)
         VALUES (?, ?, ?, ?, ?, ?, 'ringing', ?, NOW())", 'ssissss',
         [$id, trim((string) $b['pnr']), $a['driver_id'], $a['customer_phone'], $me['type'], $name, $sdp]);
@@ -364,6 +381,11 @@ function app_calls_get(array $p): void
     }
     if ($isCaller && $c['state'] === 'answered') {
         $out['answer_sdp'] = $c['answer_sdp'];
+    }
+    if ($isCaller && $me['type'] === 'driver' && in_array($c['state'], ['missed', 'declined', 'failed'], true)) {
+        $trip = app_call_trip((string) $c['pnr']); // no answer: which other numbers the captain can try
+        $out['can_try'] = $trip === null ? [] : array_keys(array_filter(['alt' => $trip['alt'], 'booker' => $trip['booker']],
+            static fn ($p) => $p !== null && $p !== $c['customer_phone']));
     }
     Response::success($out);
 }
@@ -454,12 +476,13 @@ function app_calls_audio(array $p): void
     Response::success(['saved' => true, 'keep_days' => APP_CALL_AUDIO_DAYS]);
 }
 
-/** POST /calls/fallback {pnr} — normal masked phone call through Exotel (rings the caller's phone first). */
+/** POST /calls/fallback {pnr, to?} — normal masked phone call through Exotel (rings the caller's phone first). */
 function app_calls_fallback(): void
 {
     $me = app_call_me(true);
-    $pnr = trim((string) (app_json_body()['pnr'] ?? ''));
-    $a = app_call_access($me, $pnr);
+    $b = app_json_body();
+    $pnr = trim((string) ($b['pnr'] ?? ''));
+    $a = app_call_access($me, $pnr, (string) ($b['to'] ?? 'traveller'));
     $to = $me['type'] === 'driver' ? $a['customer_phone'] : $a['driver_phone'];
     try {
         $ok = app_exotel_connect($me['phone'], $to);

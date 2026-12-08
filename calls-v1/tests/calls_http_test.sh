@@ -4,7 +4,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"; ROOT="$(dirname "$HERE")"; SCHEMA="${1:?pass the structure dump}"
 DB=wizzride_wizzrnb5_dbtest; FB=wizzride_wizzrnb5_fullbooking; PORT=8096
-TOK=$(printf 'd%.0s' $(seq 64)); VTOK=$(printf 'e%.0s' $(seq 64)); SMS=$(mktemp); PUSH=$(mktemp); CALLS=$(mktemp); CFG=$(mktemp --suffix=.php); KEYS=$(mktemp -d); STORE=$(mktemp -d)
+TOK=$(printf 'd%.0s' $(seq 64)); VTOK=$(printf 'e%.0s' $(seq 64)); BTOK=$(printf 'b%.0s' $(seq 64)); SMS=$(mktemp); PUSH=$(mktemp); CALLS=$(mktemp); CFG=$(mktemp --suffix=.php); KEYS=$(mktemp -d); STORE=$(mktemp -d)
 fail() { echo "FAIL: $*"; exit 1; }
 
 mysql -uroot -e "DROP DATABASE IF EXISTS $DB; CREATE DATABASE $DB; DROP DATABASE IF EXISTS $FB; CREATE DATABASE $FB;
@@ -21,19 +21,22 @@ mysql -uroot $DB -e "SET SESSION sql_mode='';
   INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
     SELECT SHA2('$VTOK',256), 'driver', driver_id, 'V', NOW(), NOW(), NOW() + INTERVAL 1 DAY FROM driver_details WHERE driver_contact='9876543210';
   INSERT INTO pdf_details (PNR, DEPARTURE_TIME, DRIVER_NAME, DRIVER_CONTACT, PASSENGER_NAME, TRAVEL_DATE, PASSENGER_NUMBER, PASSENGER_ALT_NUMBER, status) VALUES
-   ('WS1','$NOW10','ASHISH','8637554387','SONAM LEPCHA','$D','9800000001','',NULL),
+   ('WS1','$NOW10','ASHISH','8637554387','SONAM LEPCHA','$D','9800000001','9800000002',NULL),
    ('WS2','$LATER','ASHISH','8637554387','LATER ONE','$D','9800000001','',NULL),
    ('WS3','$NOW10','ASHISH','8637554387','NO APP','$D','9800000005','',NULL),
    ('WS4','$NOW10','OTHER','9876543210','OTHER TRIP','$D','9800000001','',NULL),
    ('WS5','$NOW10','ASHISH','8637554387','CANCELLED','$D','9800000001','','CANCELLED'),
    ('WS6','$NOW10','ASHISH','8637554387','OLD TRIP','$YDAY','9800000001','',NULL);
-  UPDATE pdf_details SET dropStatusTimestamp = NOW() - INTERVAL 1 DAY WHERE PNR='WS6';"
+  UPDATE pdf_details SET dropStatusTimestamp = NOW() - INTERVAL 1 DAY WHERE PNR='WS6';
+  UPDATE pdf_details SET APPID = 9800000003 WHERE PNR='WS1';
+  INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
+    VALUES (SHA2('$BTOK',256), 'customer', 9800000003, 'B', NOW(), NOW(), NOW() + INTERVAL 1 DAY);"
 mysql -uroot $FB -e "CREATE TABLE booking_details (PNR varchar(20), TRAVEL_DATE varchar(20), DEPARTURE_TIME varchar(20), PASSENGER_NAME varchar(100), PASSENGER_NUMBER varchar(20),
-  PASSENGER_ALT_NUMBER varchar(20), STATUS varchar(30), drivernumber varchar(20), dropTime varchar(30));
-  INSERT INTO booking_details VALUES ('F1','$(TZ=Asia/Kolkata date +%F)','$NOW10','KARMA','9800000009','+91 98000 00001','ACTIVE','+91 86375 54387',NULL);"
+  PASSENGER_ALT_NUMBER varchar(20), STATUS varchar(30), drivernumber varchar(20), dropTime varchar(30), APPID bigint);
+  INSERT INTO booking_details VALUES ('F1','$(TZ=Asia/Kolkata date +%F)','$NOW10','KARMA','9800000009','+91 98000 00001','ACTIVE','+91 86375 54387',NULL,NULL);"
 printf '<?php\n$mysqli_dbtest = new mysqli("localhost", "t", "t", "%s");\n' $DB > "$ROOT/dbcon.php"
 printf '<?php\n$c = new mysqli("localhost", "t", "t", "%s");\n' $FB > "$ROOT/dbconfb.php"
-echo "<?php return ['early_access_phones' => ['8637554387'], 'early_access_customer_phones' => ['9800000001','9800000005'], 'storage_dir' => '$STORE',
+echo "<?php return ['early_access_phones' => ['8637554387'], 'early_access_customer_phones' => ['9800000001','9800000003','9800000005'], 'storage_dir' => '$STORE',
   'exotel' => ['caller_id' => 'x'], 'view_only_logins' => ['9876543210' => '8637554387']];" > "$CFG"
 
 APP_API_CONFIG="$CFG" APP_API_SMS_LOG="$SMS" APP_API_PUSH_LOG="$PUSH" APP_API_CALL_LOG="$CALLS" APP_API_KEY_DIR="$KEYS" \
@@ -105,6 +108,25 @@ q "UPDATE app_calls SET created_at = NOW() - INTERVAL 60 SECOND WHERE id='$ID2'"
 expect "$(get /calls/$ID2 "$CT")" '"state":"missed"' "unanswered → missed"
 expect "$(post /calls/$ID2/answer '{"sdp":"late"}' "$TOK")" CALL_OVER "can't answer a missed call"
 expect "$(curl -s -X POST "$U/calls/$ID2/audio" -H "Authorization: Bearer $CT" -F audio=@"$STORE/a.m4a")" NOT_ANSWERED "no audio for unanswered call"
+
+# the person who booked (not travelling) can call the captain; the captain can try the alternate number or the booker
+R=$(post /calls/start '{"pnr":"WS1","sdp":"OFFER-B"}' "$BTOK"); expect "$R" call_id "booker calls the captain"; IDB=$(field "$R" call_id)
+expect "$(get /calls/$IDB "$TOK")" '"caller_name":"Booked for Sonam Lepcha"' "captain sees it is the booker"
+post /calls/$IDB/end '{}' "$BTOK" >/dev/null
+expect "$(post /calls/start '{"pnr":"WS1","sdp":"o","to":"boss"}' "$TOK")" INVALID_INPUT "unknown number to call"
+expect "$(post /calls/start '{"pnr":"WS3","sdp":"o","to":"alt"}' "$TOK")" NO_NUMBER "no alternate number"
+R=$(post /calls/start '{"pnr":"WS1","sdp":"OFFER-M"}' "$TOK"); IDM=$(field "$R" call_id)
+q "UPDATE app_calls SET created_at = NOW() - INTERVAL 60 SECOND WHERE id='$IDM'"
+expect "$(get /calls/$IDM "$TOK")" '"can_try":\["alt","booker"\]' "after no answer the captain can try alt + booker"
+expect "$(get /calls/$IDM "$CT")" '"state":"missed"' "traveller sees missed"
+echo "$(get /calls/$IDM "$CT")" | grep -q can_try && fail "only the captain gets other numbers"
+expect "$(post /calls/start '{"pnr":"WS1","sdp":"o","to":"alt"}' "$TOK")" CALLEE_OFFLINE "alternate number has no app"
+expect "$(post /calls/fallback '{"pnr":"WS1","to":"alt"}' "$TOK")" '"calling":true' "Exotel to the alternate number"
+expect "$(tail -1 "$CALLS")" "8637554387 9800000002" "Exotel rang the alternate number"
+expect "$(post /calls/device '{"platform":"android","fcm_token":"bk"}' "$BTOK")" registered "booker phone registered"
+R=$(post /calls/start '{"pnr":"WS1","sdp":"o","to":"booker"}' "$TOK"); expect "$R" call_id "captain calls the booker"
+expect "$(tail -1 "$PUSH")" "customer 9800000003 incoming_call $(field "$R" call_id)" "booker's phone rings"
+post /calls/$(field "$R" call_id)/end '{}' "$TOK" >/dev/null
 
 # decline, offline, fallback, strangers
 ID3=$(field "$(post /calls/start '{"pnr":"WS1","sdp":"o"}' "$TOK")" call_id)
