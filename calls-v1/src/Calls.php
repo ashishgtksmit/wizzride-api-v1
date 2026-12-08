@@ -159,8 +159,11 @@ function app_call_push(string $type, int $id, array $data): bool
     }
 }
 
-/** @return array{type:string,id:int,phone:string,name:string} the logged-in driver or customer */
-function app_call_me(): array
+/**
+ * @param bool $write true for anything that rings, answers or saves: view-only test logins (config view_only_logins) are refused
+ * @return array{type:string,id:int,phone:string,name:string} the logged-in driver or customer
+ */
+function app_call_me(bool $write = false): array
 {
     $token = app_bearer_token();
     $type = $token === '' ? null : (app_query('SELECT user_type FROM app_sessions WHERE token_hash = ?', 's', [hash('sha256', $token)])[0]['user_type'] ?? null);
@@ -169,6 +172,9 @@ function app_call_me(): array
         return ['type' => 'customer', 'id' => (int) $phone, 'phone' => $phone, 'name' => ''];
     }
     $d = app_require_driver();
+    if ($write && app_view_only_otp_phone((string) app_normalize_phone((string) $d['driver_contact'])) !== null) {
+        Response::error('VIEW_ONLY', 'This is a view-only test login. Nothing was changed.', 403);
+    }
     return ['type' => 'driver', 'id' => (int) $d['driver_id'], 'phone' => (string) app_normalize_phone((string) $d['driver_contact']),
         'name' => 'Captain ' . ucfirst(strtolower(trim((string) $d['driver_fname'])))];
 }
@@ -282,7 +288,7 @@ function app_call_peer(array $me, array $c): array
 /** POST /calls/device {platform: android|ios, fcm_token, voip_token} */
 function app_calls_device(): void
 {
-    $me = app_call_me();
+    $me = app_call_me(true);
     $b = app_json_body();
     $platform = (string) ($b['platform'] ?? '');
     $fcm = substr(trim((string) ($b['fcm_token'] ?? '')), 0, 255);
@@ -325,7 +331,7 @@ function app_calls_ice(): void
 /** POST /calls/start {pnr, sdp} → rings the other side. */
 function app_calls_start(): void
 {
-    $me = app_call_me();
+    $me = app_call_me(true);
     $b = app_json_body();
     $sdp = (string) ($b['sdp'] ?? '');
     if ($sdp === '' || strlen($sdp) > 100000) {
@@ -365,7 +371,7 @@ function app_calls_get(array $p): void
 /** POST /calls/{id}/answer {sdp} */
 function app_calls_answer(array $p): void
 {
-    $me = app_call_me();
+    $me = app_call_me(true);
     $c = app_call_load($me, (string) $p['id']);
     $sdp = (string) (app_json_body()['sdp'] ?? '');
     if ($c['caller'] === $me['type'] || $sdp === '' || strlen($sdp) > 100000) {
@@ -381,7 +387,7 @@ function app_calls_answer(array $p): void
 /** POST /calls/{id}/end {reason} — hang up, decline or cancel; tells the other phone. */
 function app_calls_end(array $p): void
 {
-    $me = app_call_me();
+    $me = app_call_me(true);
     $c = app_call_load($me, (string) $p['id']);
     $reason = substr(preg_replace('/[^a-z_]/', '', (string) (app_json_body()['reason'] ?? 'hangup')) ?? '', 0, 40);
     if (!in_array($c['state'], ['ringing', 'answered'], true)) {
@@ -424,7 +430,7 @@ function app_call_audio_decrypt(string $path): string
 /** POST /calls/{id}/audio (multipart: audio, seconds) — this phone's own microphone, kept 7 days, encrypted. */
 function app_calls_audio(array $p): void
 {
-    $me = app_call_me();
+    $me = app_call_me(true);
     $c = app_call_load($me, (string) $p['id']);
     $f = $_FILES['audio'] ?? null;
     if ($c['answered_at'] === null) {
@@ -451,7 +457,7 @@ function app_calls_audio(array $p): void
 /** POST /calls/fallback {pnr} — normal masked phone call through Exotel (rings the caller's phone first). */
 function app_calls_fallback(): void
 {
-    $me = app_call_me();
+    $me = app_call_me(true);
     $pnr = trim((string) (app_json_body()['pnr'] ?? ''));
     $a = app_call_access($me, $pnr);
     $to = $me['type'] === 'driver' ? $a['customer_phone'] : $a['driver_phone'];

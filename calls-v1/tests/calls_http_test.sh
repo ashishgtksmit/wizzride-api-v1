@@ -4,7 +4,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"; ROOT="$(dirname "$HERE")"; SCHEMA="${1:?pass the structure dump}"
 DB=wizzride_wizzrnb5_dbtest; FB=wizzride_wizzrnb5_fullbooking; PORT=8096
-TOK=$(printf 'd%.0s' $(seq 64)); SMS=$(mktemp); PUSH=$(mktemp); CALLS=$(mktemp); CFG=$(mktemp --suffix=.php); KEYS=$(mktemp -d); STORE=$(mktemp -d)
+TOK=$(printf 'd%.0s' $(seq 64)); VTOK=$(printf 'e%.0s' $(seq 64)); SMS=$(mktemp); PUSH=$(mktemp); CALLS=$(mktemp); CFG=$(mktemp --suffix=.php); KEYS=$(mktemp -d); STORE=$(mktemp -d)
 fail() { echo "FAIL: $*"; exit 1; }
 
 mysql -uroot -e "DROP DATABASE IF EXISTS $DB; CREATE DATABASE $DB; DROP DATABASE IF EXISTS $FB; CREATE DATABASE $FB;
@@ -18,6 +18,8 @@ mysql -uroot $DB -e "SET SESSION sql_mode='';
   INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE'), ('OTHER','DRIVER','9876543210','ACTIVE');
   INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
     SELECT SHA2('$TOK',256), 'driver', driver_id, 'A', NOW(), NOW(), NOW() + INTERVAL 1 DAY FROM driver_details WHERE driver_contact='8637554387';
+  INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
+    SELECT SHA2('$VTOK',256), 'driver', driver_id, 'V', NOW(), NOW(), NOW() + INTERVAL 1 DAY FROM driver_details WHERE driver_contact='9876543210';
   INSERT INTO pdf_details (PNR, DEPARTURE_TIME, DRIVER_NAME, DRIVER_CONTACT, PASSENGER_NAME, TRAVEL_DATE, PASSENGER_NUMBER, PASSENGER_ALT_NUMBER, status) VALUES
    ('WS1','$NOW10','ASHISH','8637554387','SONAM LEPCHA','$D','9800000001','',NULL),
    ('WS2','$LATER','ASHISH','8637554387','LATER ONE','$D','9800000001','',NULL),
@@ -32,7 +34,7 @@ mysql -uroot $FB -e "CREATE TABLE booking_details (PNR varchar(20), TRAVEL_DATE 
 printf '<?php\n$mysqli_dbtest = new mysqli("localhost", "t", "t", "%s");\n' $DB > "$ROOT/dbcon.php"
 printf '<?php\n$c = new mysqli("localhost", "t", "t", "%s");\n' $FB > "$ROOT/dbconfb.php"
 echo "<?php return ['early_access_phones' => ['8637554387'], 'early_access_customer_phones' => ['9800000001','9800000005'], 'storage_dir' => '$STORE',
-  'exotel' => ['caller_id' => 'x']];" > "$CFG"
+  'exotel' => ['caller_id' => 'x'], 'view_only_logins' => ['9876543210' => '8637554387']];" > "$CFG"
 
 APP_API_CONFIG="$CFG" APP_API_SMS_LOG="$SMS" APP_API_PUSH_LOG="$PUSH" APP_API_CALL_LOG="$CALLS" APP_API_KEY_DIR="$KEYS" \
   php -S 127.0.0.1:$PORT -t "$HERE" "$HERE/index.php" >/dev/null 2>&1 & PID=$!
@@ -60,6 +62,12 @@ expect "$(post /calls/device '{"platform":"ios","voip_token":"abc","fcm_token":"
 expect "$(post /calls/device '{"platform":"android","fcm_token":"drv"}' "$TOK")" registered "driver phone registered"
 expect "$(get /calls/ice "$CT")" 'stun:stun.cloudflare.com' "STUN without TURN key"
 expect "$(get /calls/ice)" UNAUTHENTICATED "ICE needs login"
+
+# view-only test logins can look but never ring, answer or register a phone
+expect "$(get /calls/ice "$VTOK")" 'stun:' "view-only gets ICE"
+expect "$(post /calls/device '{"platform":"android","fcm_token":"v"}' "$VTOK")" VIEW_ONLY "view-only can't register a phone"
+expect "$(post /calls/start '{"pnr":"WS4","sdp":"o"}' "$VTOK")" VIEW_ONLY "view-only can't call"
+expect "$(post /calls/fallback '{"pnr":"WS4"}' "$VTOK")" VIEW_ONLY "view-only can't Exotel"
 
 # window and ownership
 expect "$(post /calls/start '{"pnr":"WS2","sdp":"o"}' "$TOK")" TOO_EARLY "before 90 min"
