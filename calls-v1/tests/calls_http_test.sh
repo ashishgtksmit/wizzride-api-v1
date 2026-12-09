@@ -146,6 +146,7 @@ get /calls/$ID "$CT" >/dev/null
 expect "$(q 'SELECT COUNT(*) FROM app_call_audio')" 0 "expired audio row deleted"
 
 expect "$(post /auth/logout '{}' "$CT")" logged_out "customer logout"
+expect "$(q "SELECT COUNT(*) FROM app_call_devices WHERE user_type='customer' AND user_id=9800000001")" 0 "logout stops this phone ringing"
 mysql -uroot $DB < "$HERE/migrations/2026_12_08_012_calls.undo.sql"
 expect "$(q "SHOW TABLES LIKE 'app_call%'" | wc -l)" 0 "undo removes call tables"
 expect "$(q "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$DB' AND TABLE_NAME='app_sessions' AND COLUMN_NAME='user_id'")" int "undo restores user_id"

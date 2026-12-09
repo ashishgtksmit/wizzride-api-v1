@@ -297,7 +297,8 @@ function app_driver_me(): void
 /** POST /auth/logout */
 function app_logout(): void
 {
-    app_call_me(); // driver or customer
+    $me = app_call_me(); // driver or customer
     app_query('DELETE FROM app_sessions WHERE token_hash = ?', 's', [hash('sha256', app_bearer_token())]); // gone, so the next call says "Please log in"
+    app_query('DELETE FROM app_call_devices WHERE user_type = ? AND user_id = ?', 'si', [$me['type'], $me['id']]); // a logged-out phone must not ring
     Response::success(['logged_out' => true]);
 }
