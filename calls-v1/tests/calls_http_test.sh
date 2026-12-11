@@ -13,6 +13,7 @@ for t in driver_details pdf_details; do awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHE
 awk '/ALTER TABLE `driver_details`/,/;$/' "$SCHEMA" | mysql -uroot $DB
 mysql -uroot $DB < "$HERE/migrations/2026_12_03_001_auth.sql"
 mysql -uroot $DB < "$HERE/migrations/2026_12_08_012_calls.sql"
+mysql -uroot $DB < "$HERE/migrations/2026_12_11_013_call_heartbeat.sql"
 D=$(TZ=Asia/Kolkata date +%m/%d/%Y); NOW10=$(TZ=Asia/Kolkata date -d '-10 min' '+%I:%M %p'); LATER=$(TZ=Asia/Kolkata date -d '+3 hour' '+%I:%M %p'); YDAY=$(TZ=Asia/Kolkata date -d '-1 day' +%m/%d/%Y)
 mysql -uroot $DB -e "SET SESSION sql_mode='';
   INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE'), ('OTHER','DRIVER','9876543210','ACTIVE');
@@ -128,6 +129,14 @@ R=$(post /calls/start '{"pnr":"WS1","sdp":"o","to":"booker"}' "$TOK"); expect "$
 expect "$(tail -1 "$PUSH")" "customer 9800000003 incoming_call $(field "$R" call_id)" "booker's phone rings"
 post /calls/$(field "$R" call_id)/end '{}' "$TOK" >/dev/null
 
+# a connected call whose other phone went silent (end request lost) is ended by the server
+R=$(post /calls/start '{"pnr":"WS1","sdp":"o"}' "$TOK"); IDH=$(field "$R" call_id)
+post /calls/$IDH/answer '{"sdp":"a"}' "$CT" >/dev/null
+expect "$(get /calls/$IDH "$TOK")" '"state":"answered"' "both phones checking in: call stays up"
+q "UPDATE app_calls SET customer_seen_at = NOW() - INTERVAL 30 SECOND WHERE id='$IDH'"
+expect "$(get /calls/$IDH "$TOK")" '"state":"failed"' "customer silent 30 s: captain's next check ends the call"
+expect "$(q "SELECT end_reason FROM app_calls WHERE id='$IDH'")" lost "logged as lost"
+
 # decline, offline, fallback, strangers
 ID3=$(field "$(post /calls/start '{"pnr":"WS1","sdp":"o"}' "$TOK")" call_id)
 expect "$(post /calls/$ID3/end '{}' "$CT")" '"state":"declined"' "callee declines"
@@ -147,6 +156,7 @@ expect "$(q 'SELECT COUNT(*) FROM app_call_audio')" 0 "expired audio row deleted
 
 expect "$(post /auth/logout '{}' "$CT")" logged_out "customer logout"
 expect "$(q "SELECT COUNT(*) FROM app_call_devices WHERE user_type='customer' AND user_id=9800000001")" 0 "logout stops this phone ringing"
+mysql -uroot $DB < "$HERE/migrations/2026_12_11_013_call_heartbeat.undo.sql"
 mysql -uroot $DB < "$HERE/migrations/2026_12_08_012_calls.undo.sql"
 expect "$(q "SHOW TABLES LIKE 'app_call%'" | wc -l)" 0 "undo removes call tables"
 expect "$(q "SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='$DB' AND TABLE_NAME='app_sessions' AND COLUMN_NAME='user_id'")" int "undo restores user_id"

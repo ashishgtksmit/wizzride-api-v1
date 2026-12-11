@@ -13,6 +13,7 @@ awk '/CREATE TABLE `driver_details`/,/;$/' "$SCHEMA" | mysql -uroot $DB
 awk '/ALTER TABLE `driver_details`/,/;$/' "$SCHEMA" | mysql -uroot $DB
 mysql -uroot $DB < "$HERE/migrations/2026_12_03_001_auth.sql"
 mysql -uroot $DB < "$HERE/migrations/2026_12_08_012_calls.sql" # logout also clears call devices
+mysql -uroot $DB < "$HERE/migrations/2026_12_11_013_call_heartbeat.sql"
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES
   ('ASHISH','MITTAL','8637554387','ACTIVE'), ('OTHER','DRIVER','9876543210','ACTIVE'), ('OLD','DRIVER','9000000000','INACTIVE');"
 printf '<?php\n$mysqli_dbtest = new mysqli("localhost", "t", "t", "%s");\n' $DB > "$ROOT/dbcon.php"
@@ -53,6 +54,7 @@ expect "$(post /auth/logout '{}' "$T2")" logged_out "logout"
 expect "$(get /auth/me "$T2")" UNAUTHENTICATED "token dead after logout"
 mysql -uroot $DB -e "UPDATE driver_details SET driver_Status='INACTIVE' WHERE driver_contact='8637554387'"
 expect "$(post /auth/driver/otp '{"phone":"8637554387"}')" NOT_A_DRIVER "deactivated driver can't log in"
+mysql -uroot $DB < "$HERE/migrations/2026_12_11_013_call_heartbeat.undo.sql"
 mysql -uroot $DB < "$HERE/migrations/2026_12_08_012_calls.undo.sql"
 mysql -uroot $DB < "$HERE/migrations/2026_12_03_001_auth.undo.sql"
 expect "$(mysql -uroot -N $DB -e "SHOW TABLES LIKE 'app_%'" | wc -l)" 0 "undo removes the tables"

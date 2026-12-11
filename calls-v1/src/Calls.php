@@ -11,6 +11,7 @@
 declare(strict_types=1);
 
 const APP_CALL_RING_S = 45;
+const APP_CALL_SILENT_S = 20; // a connected call ends when one phone hasn't checked in for this long (both poll every 1-2 s)
 const APP_CALL_AUDIO_DAYS = 7;
 const APP_CALL_AUDIO_MAX_BYTES = 25 * 1024 * 1024;
 const APP_APNS_KEY_ID = '33R3HV435G';
@@ -271,11 +272,15 @@ function app_call_access(array $me, string $pnr, string $to = 'traveller'): arra
     return ['driver_id' => $driverId, 'driver_phone' => (string) $trip['driver_phone'], 'customer_phone' => $customer, 'trip' => $trip];
 }
 
-/** Deletes call audio older than 7 days and turns unanswered rings into missed calls. */
+/** Deletes call audio older than 7 days, turns unanswered rings into missed calls and ends calls one phone has left silently. */
 function app_call_cleanup(): void
 {
     app_query("UPDATE app_calls SET state = 'missed', ended_at = NOW(), end_reason = 'no_answer'
         WHERE state = 'ringing' AND created_at < NOW() - INTERVAL " . APP_CALL_RING_S . ' SECOND');
+    $silent = 'NOW() - INTERVAL ' . APP_CALL_SILENT_S . ' SECOND';
+    app_query("UPDATE app_calls SET state = 'failed', ended_at = NOW(), end_reason = 'lost',
+        duration_s = TIMESTAMPDIFF(SECOND, answered_at, NOW())
+        WHERE state = 'answered' AND (COALESCE(driver_seen_at, answered_at) < $silent OR COALESCE(customer_seen_at, answered_at) < $silent)");
     // shortcut: cleanup runs on call requests, not on a timer; add a cron job if calls ever stop for a week+
     foreach (app_query('SELECT id, path FROM app_call_audio WHERE expires_at < NOW() LIMIT 100') as $a) {
         @unlink(app_storage_dir() . '/' . $a['path']);
@@ -292,6 +297,7 @@ function app_call_load(array $me, string $id): array
     if (!$mine) {
         Response::error('NOT_FOUND', 'Call not found.', 404);
     }
+    app_query('UPDATE app_calls SET ' . ($me['type'] === 'driver' ? 'driver_seen_at' : 'customer_seen_at') . ' = NOW() WHERE id = ?', 's', [$id]); // heartbeat
     return $c;
 }
 
