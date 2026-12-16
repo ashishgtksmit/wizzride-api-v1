@@ -20,6 +20,7 @@ mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_007_fuel.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_010_points.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_04_011_training.sql"
 mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_16_014_board_no_ticket.sql"
+mysql -uroot $DB < "$ROOT/calls-v1/migrations/2026_12_16_015_late_pickups.sql"
 for t in car_details daily_vehicle_mileage; do awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB; done
 mysql -uroot $DB -e "INSERT INTO driver_details (driver_fname, driver_lname, driver_contact, driver_Status) VALUES ('ASHISH','MITTAL','8637554387','ACTIVE');"
 mysql -uroot $DB -e "INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
@@ -216,4 +217,14 @@ mysql -uroot $DB -e "UPDATE app_wall_posts SET expires_at = NOW() - INTERVAL 1 M
 reject "$(get /wall)" 'Landslide near Rangpo' "expired alert gone"
 for i in $(seq 1 10); do post /wall '{"kind":"post","text":"post number '$i'"}' $T2 >/dev/null; done
 expect "$(post /wall '{"kind":"post","text":"one too many"}' $T2)" TOO_MANY_POSTS "10 posts a day"
+# Late pickup alarm: a WizzBlack rider waiting 20 min after pickup is emailed to the team once; boarding (cap_trips_board) records when
+LATE=$(TZ=Asia/Kolkata date -d '-20 min' '+%I:%M %p')
+mysql -uroot $FB -e "INSERT INTO booking_details VALUES ('F555555','$TODAY','$LATE','NJP','','GANGTOK','','Innova','LATE RIDER','9800000008','',1,0,'ACTIVE','8637554387',NULL,NULL)"
+late() { APP_API_CONFIG="$CFG" php -r 'foreach (["calls-v1/src/Core.php","calls-v1/src/Auth.php","captain-v1/src/Trips.php","captain-v1/src/Checklist.php","captain-v1/src/Gps.php","captain-v1/src/Late.php"] as $f) require "'"$ROOT"'/$f"; echo cap_late_pickups_check();'; }
+N=$(late); [ "$N" -ge 1 ] || fail "late alert sent (got $N)"
+expect "$(mysql -uroot -N $DB -e "SELECT CONCAT(trip_type,' ',minutes_late) FROM app_late_pickups WHERE pnr='F555555'")" "wizzblack 2[01]" "late rider logged with minutes late"
+expect "$(grep -c 'Late pickup (2[01] min): F555555' "$STATE")" 1 "team emailed"
+expect "$(late)" '^0$' "alerted only once"
+APP_API_CONFIG="$CFG" php -r 'foreach (["calls-v1/src/Core.php","captain-v1/src/Trips.php","captain-v1/src/Checklist.php","captain-v1/src/Late.php"] as $f) require "'"$ROOT"'/$f"; cap_late_boarded("F555555");'
+expect "$(mysql -uroot -N $DB -e "SELECT boarded_at IS NOT NULL FROM app_late_pickups WHERE pnr='F555555'")" 1 "boarding time recorded"
 echo "trips http test: all checks passed"

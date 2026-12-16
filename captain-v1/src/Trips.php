@@ -279,6 +279,7 @@ function cap_trips_board(): void
     if ($noTicket !== '') {
         cap_board_no_ticket_alert($driver, $p, $noTicket);
     }
+    cap_late_boarded($p['pnr']);
     $p['status'] = 'boarded';
     Response::success(['passenger' => cap_public($p)]);
 }

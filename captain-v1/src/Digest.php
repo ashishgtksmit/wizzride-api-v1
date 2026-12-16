@@ -54,6 +54,17 @@ function cap_digest(string $from, string $to): array
     }
     usort($look, static fn ($a, $b) => strcmp($a[0], $b[0]));
 
+    // Late pickups: per captain, longest wait = until boarded (or at the alert, if never boarded)
+    $lateRows = [];
+    try {
+        foreach (app_query('SELECT driver_id, COUNT(*) AS n, MAX(COALESCE(TIMESTAMPDIFF(MINUTE, pickup_at, boarded_at), minutes_late)) AS worst
+            FROM app_late_pickups WHERE day BETWEEN ? AND ? GROUP BY driver_id ORDER BY n DESC', 'ss', [$from, $to]) as $r) {
+            $lateRows[] = [$name((int) $r['driver_id']), (int) $r['n'], (int) $r['worst'] . ' min'];
+        }
+    } catch (Throwable $x) {
+        error_log('digest late pickups: ' . $x->getMessage()); // migration 015 not run yet
+    }
+
     // 2. Safety: the same counts the points use (car GPS wins when the car has it)
     $facts = cap_day_facts($from, $to);
     $safe = [];
@@ -123,6 +134,7 @@ function cap_digest(string $from, string $to): array
         . $table(['Driver', 'Speeding', '4 h no break', 'Total'], array_slice($safe, 0, 5))
         . (count($safe) > 5 ? '<p style="color:#555">+ ' . (count($safe) - 5) . ' more driver(s) with alerts.</p>' : '')
         . ($sos !== [] ? '<p><b>SOS</b></p>' . $table(['When', 'Driver', 'Type'], $sos) : '')
+        . '<p><b>Late pickups (rider waiting ' . CAP_LATE_ALERT_MIN . '+ min)</b></p>' . $table(['Driver', 'Late pickups', 'Longest wait'], $lateRows)
         . $h2('3. Training and points')
         . '<p><b>Training not finished' . ($flag ? ' (one module a day before boarding)' : ' (not blocking: training_required is off)') . '</b></p>'
         . $table(['Driver', 'Modules left'], $blocked)

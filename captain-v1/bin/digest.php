@@ -15,7 +15,7 @@ if (PHP_SAPI !== 'cli') {
 date_default_timezone_set('Asia/Kolkata');
 require_once __DIR__ . '/../../calls-v1/src/Core.php';
 require_once __DIR__ . '/../../calls-v1/src/Auth.php';
-foreach (['Trips', 'Checklist', 'Points', 'Training', 'Digest'] as $f) {
+foreach (['Trips', 'Checklist', 'Points', 'Training', 'Late', 'Digest'] as $f) {
     require_once __DIR__ . "/../src/$f.php";
 }
 

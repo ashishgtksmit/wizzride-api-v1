@@ -14,10 +14,12 @@ if (PHP_SAPI !== 'cli') {
 }
 date_default_timezone_set('Asia/Kolkata');
 require_once __DIR__ . '/../../calls-v1/src/Core.php';
+require_once __DIR__ . '/../../calls-v1/src/Auth.php';
 require_once __DIR__ . '/../src/Trips.php';
 require_once __DIR__ . '/../src/Checklist.php';
 require_once __DIR__ . '/../src/Safety.php';
 require_once __DIR__ . '/../src/Gps.php';
+require_once __DIR__ . '/../src/Late.php';
 
 // one run at a time: the first run of the month may wait up to 2 min for OpenStreetMap
 $lock = fopen(sys_get_temp_dir() . '/wizzride_car_gps.lock', 'c');
@@ -28,5 +30,11 @@ try {
     echo json_encode(cap_gps_poll()), "\n";
 } catch (Throwable $e) {
     error_log('car_gps: ' . get_class($e) . ' ' . $e->getMessage());
-    exit(1);
+}
+if ((int) date('i') % 5 === 0) { // late pickup alarm, every 5 minutes
+    try {
+        echo json_encode(['late_alerts' => cap_late_pickups_check()]), "\n";
+    } catch (Throwable $e) {
+        error_log('late pickups: ' . get_class($e) . ' ' . $e->getMessage());
+    }
 }

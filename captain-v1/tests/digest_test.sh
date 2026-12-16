@@ -14,7 +14,7 @@ for t in driver_details car_details rating_comment_details; do
   awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB
   awk "/ALTER TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB
 done
-for m in 2026_12_03_001_auth 2026_12_03_004_checklist 2026_12_03_005_face 2026_12_04_006_wall 2026_12_04_007_fuel 2026_12_04_008_safety 2026_12_04_009_car_gps 2026_12_04_010_points 2026_12_04_011_training 2026_12_16_014_board_no_ticket; do
+for m in 2026_12_03_001_auth 2026_12_03_004_checklist 2026_12_03_005_face 2026_12_04_006_wall 2026_12_04_007_fuel 2026_12_04_008_safety 2026_12_04_009_car_gps 2026_12_04_010_points 2026_12_04_011_training 2026_12_16_014_board_no_ticket 2026_12_16_015_late_pickups; do
   mysql -uroot $DB < "$ROOT/calls-v1/migrations/$m.sql"
 done
 mysql -uroot $DB -e "
@@ -34,6 +34,8 @@ mysql -uroot $DB -e "
   INSERT INTO app_training (driver_id, module, attempts, last_attempt_at, last_score, passed_at) VALUES
     (@a,'hill_driving',1,NOW(),100,NOW()), (@a,'weather_night',1,NOW(),100,NOW()), (@a,'emergencies',1,NOW(),100,NOW()), (@a,'fatigue_phone',1,NOW(),100,NOW()),
     (@b,'hill_driving',2,NOW(),40,NULL);
+  INSERT INTO app_late_pickups (day, pnr, driver_id, trip_type, pickup_at, alerted_at, minutes_late, boarded_at) VALUES
+    ('$MON','L1',@a,'wizzshare','$MON 14:00:00','$MON 14:15:00',15,'$MON 14:40:00'), ('$MON','L2',@a,'wizzblack','$MON 09:00:00','$MON 09:16:00',16,NULL);
   INSERT INTO app_wall_posts (driver_id, kind, text, status, created_at) VALUES (@a,'post','hello','live',NOW()), (@b,'alert','landslide','hidden',NOW());
   INSERT INTO app_wall_reports (post_id, driver_id, created_at) SELECT id, @a, NOW() FROM app_wall_posts WHERE kind='alert';"
 printf '<?php\n$mysqli_dbtest = new mysqli("localhost", "t", "t", "%s");\n' $DB > "$ROOT/dbcon.php"
@@ -54,6 +56,7 @@ expect "$H" '2. Safety: 2 speeding, 1 no-break, 1 SOS' "this week's alerts only 
 reject "$H" 'Not Inapp' "drivers outside the app are left out of safety"
 expect "$H" 'BREAKDOWN <a href="https://maps.google.com/?q=27.33,88.61">map</a>' "SOS with its map link"
 expect "$H" 'one module a day before boarding' "training_required is on"
+expect "$H" 'Ashish Mittal <small>(ID [0-9]*)</small></td><td>2</td><td>40 min' "late pickups per captain, longest wait until boarded"
 expect "$H" 'Tenzin Bhutia <small>(ID [0-9]*)</small></td><td>Hill driving' "B's unfinished safety modules"
 reject "$H" 'Ashish Mittal <small>(ID [0-9]*)</small></td><td>Hill' "A passed all four"
 expect "$H" '<td>hill_driving</td><td>2</td><td>40%</td>' "B's failed quiz"
