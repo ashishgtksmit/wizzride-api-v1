@@ -11,7 +11,8 @@
 declare(strict_types=1);
 
 const APP_CALL_RING_S = 45;
-const APP_CALL_SILENT_S = 20; // a connected call ends when one phone hasn't checked in for this long (both poll every 1-2 s)
+const APP_CALL_SILENT_S = 20;
+const APP_CALL_PUSH_TTL_S = 20; // an incoming-call push older than this is useless: the caller has given up or fallen back // a connected call ends when one phone hasn't checked in for this long (both poll every 1-2 s)
 const APP_CALL_AUDIO_DAYS = 7;
 const APP_CALL_AUDIO_MAX_BYTES = 25 * 1024 * 1024;
 const APP_APNS_KEY_ID = '33R3HV435G';
@@ -106,7 +107,7 @@ function app_fcm_send(string $keyFile, string $token, array $data, bool $ios): b
         }
         return $t;
     });
-    $msg = ['token' => $token, 'data' => array_map('strval', $data), 'android' => ['priority' => 'HIGH', 'ttl' => APP_CALL_RING_S . 's']];
+    $msg = ['token' => $token, 'data' => array_map('strval', $data), 'android' => ['priority' => 'HIGH', 'ttl' => APP_CALL_PUSH_TTL_S . 's']];
     if ($ios && ($data['type'] ?? '') === 'incoming_call') { // iPhone without a VoIP token: a plain alert at least
         $msg['apns'] = ['payload' => ['aps' => ['alert' => ['title' => 'Wizzride call', 'body' => (string) $data['caller_name']], 'sound' => 'default']]];
     }
@@ -368,7 +369,8 @@ function app_calls_start(): void
         VALUES (?, ?, ?, ?, ?, ?, 'ringing', ?, NOW())", 'ssissss',
         [$id, trim((string) $b['pnr']), $a['driver_id'], $a['customer_phone'], $me['type'], $name, $sdp]);
     [$peerType, $peerId] = $me['type'] === 'driver' ? ['customer', (int) $a['customer_phone']] : ['driver', $a['driver_id']];
-    if (!app_call_push($peerType, $peerId, ['type' => 'incoming_call', 'call_id' => $id, 'caller_name' => $name, 'pnr' => trim((string) $b['pnr'])])) {
+    if (!app_call_push($peerType, $peerId, ['type' => 'incoming_call', 'call_id' => $id, 'caller_name' => $name, 'pnr' => trim((string) $b['pnr']),
+        'ack' => app_call_ring_key($id)])) {
         app_query("UPDATE app_calls SET state = 'failed', ended_at = NOW(), end_reason = 'callee_offline' WHERE id = ?", 's', [$id]);
         Response::error('CALLEE_OFFLINE', 'They don\'t have the app right now. Use a normal phone call instead.', 409);
     }
@@ -382,6 +384,9 @@ function app_calls_get(array $p): void
     $c = app_call_load($me, (string) $p['id']);
     $isCaller = $c['caller'] === $me['type'];
     $out = ['call_id' => $c['id'], 'pnr' => $c['pnr'], 'state' => $c['state'], 'you_called' => $isCaller, 'caller_name' => $c['caller_name']];
+    if ($isCaller) { // the other phone has really shown the ringing screen (Google/Apple accepting the push isn't enough)
+        $out['reached'] = $c[$c['caller'] === 'driver' ? 'customer_seen_at' : 'driver_seen_at'] !== null;
+    }
     if (!$isCaller && $c['state'] === 'ringing') {
         $out['offer_sdp'] = $c['offer_sdp'];
     }
@@ -394,6 +399,26 @@ function app_calls_get(array $p): void
             static fn ($p) => $p !== null && $p !== $c['customer_phone']));
     }
     Response::success($out);
+}
+
+/** Proof inside the push that the phone got it (no login needed: the background handler or iOS may not have one at hand). */
+function app_call_ring_key(string $id): string
+{
+    return substr(hash_hmac('sha256', "ring:$id", app_call_audio_key()), 0, 32);
+}
+
+/** POST /calls/{id}/ringing {ack} — the called phone received the push and is ringing; answers whether it still should. */
+function app_calls_ringing(array $p): void
+{
+    $id = (string) $p['id'];
+    $c = app_query('SELECT caller, state FROM app_calls WHERE id = ?', 's', [$id])[0] ?? null;
+    if ($c === null || !hash_equals(app_call_ring_key($id), (string) (app_json_body()['ack'] ?? ''))) {
+        Response::error('NOT_FOUND', 'Call not found.', 404);
+    }
+    if ($c['state'] === 'ringing') {
+        app_query('UPDATE app_calls SET ' . ($c['caller'] === 'driver' ? 'customer_seen_at' : 'driver_seen_at') . ' = NOW() WHERE id = ?', 's', [$id]);
+    }
+    Response::success(['state' => $c['state']]);
 }
 
 /** POST /calls/{id}/answer {sdp} */

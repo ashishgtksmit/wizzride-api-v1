@@ -84,6 +84,11 @@ expect "$(post /calls/start '{"pnr":"WS1"}' "$TOK")" INVALID_INPUT "offer requir
 # driver calls customer, answered, audio, hang up
 R=$(post /calls/start '{"pnr":"WS1","sdp":"OFFER-1"}' "$TOK"); expect "$R" call_id "driver starts a call"; ID=$(field "$R" call_id)
 expect "$(cat "$PUSH")" "customer 9800000001 incoming_call $ID" "customer phone rings"
+expect "$(get /calls/$ID "$TOK")" '"reached":false' "caller: other phone not reached yet"
+ACK=$(APP_API_CONFIG="$CFG" APP_API_KEY_DIR="$KEYS" php -r "require '$HERE/src/Core.php'; require '$HERE/src/Calls.php'; echo app_call_ring_key('$ID');")
+expect "$(post /calls/$ID/ringing '{"ack":"wrong"}')" NOT_FOUND "ring ack needs the key from the push"
+expect "$(post /calls/$ID/ringing "{\"ack\":\"$ACK\"}")" '"state":"ringing"' "callee phone acks the ring (no login)"
+expect "$(get /calls/$ID "$TOK")" '"reached":true' "caller: other phone is ringing"
 R=$(get /calls/$ID "$CT"); expect "$R" 'OFFER-1' "callee gets the offer"; expect "$R" '"caller_name":"Captain Ashish"' "name, no number"
 echo "$R" | grep -q 98000 && fail "phone number leaked"
 expect "$(get /calls/$ID "$TOK")" '"state":"ringing"' "caller sees ringing"

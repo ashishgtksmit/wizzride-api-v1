@@ -24,6 +24,7 @@ app_run('calls-v1', [
     ['POST', '/calls/start', 'app_calls_start'],
     ['POST', '/calls/fallback', 'app_calls_fallback'],
     ['GET', '/calls/{id}', 'app_calls_get'],
+    ['POST', '/calls/{id}/ringing', 'app_calls_ringing'],
     ['POST', '/calls/{id}/answer', 'app_calls_answer'],
     ['POST', '/calls/{id}/end', 'app_calls_end'],
     ['POST', '/calls/{id}/audio', 'app_calls_audio'],
