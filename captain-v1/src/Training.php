@@ -2,9 +2,9 @@
 
 /**
  * Item 8e: training — videos + quizzes (content in captain-v1/content/training.php; decided 2026-12-04).
- * A video counts at ≥ 90% watched (the app doesn't allow skipping ahead) and unlocks its quiz. Pass mark 80%,
- * retry 10 min after a failed try; the server marks the quiz (answers never go to the app).
- * Safety modules block boarding until passed, once config flags.training_required is on (off until the videos exist).
+ * A video counts at ≥ 90% watched (the app doesn't allow skipping ahead) and unlocks its quiz. Pass mark 80%;
+ * a failed try means watching the video again (16 Dec); the server marks the quiz (answers never go to the app).
+ * One module a day blocks boarding until all are passed, once config flags.training_required is on.
  * Refreshers: drivers with 3+ speeding alerts in 30 days redo hill driving + tiredness; 5+ ratings in 30 days
  * averaging under 4.3 stars redo passenger care. Refreshers remind; they never block.
  */
@@ -77,27 +77,24 @@ function cap_training_assign_refreshers(array $driver, array $rows): array
     return $rows;
 }
 
-/** For Home and boarding: how many modules are due, and do unpassed safety modules block boarding? */
+/**
+ * For Home and boarding: modules due, and is boarding blocked? One module a day (Ashish, 16 Dec): until every module is
+ * passed, the driver must pass one each working day before boarding. Refreshers remind, never block.
+ */
 function cap_training_summary(array $driver, ?array $rows = null): array
 {
     $rows ??= cap_training_rows($driver);
-    $due = 0;
-    $blocking = false;
+    $due = $todo = 0;
+    $today = false;
     foreach (cap_training_modules() as $m) {
-        $s = cap_training_status($rows[$m['id']] ?? null);
+        $r = $rows[$m['id']] ?? null;
+        $s = cap_training_status($r);
         $due += $s === 'done' ? 0 : 1;
-        $blocking = $blocking || ($m['safety'] && $s === 'todo');
+        $todo += $s === 'todo' ? 1 : 0;
+        $today = $today || (($r['passed_at'] ?? null) !== null && substr($r['passed_at'], 0, 10) === cap_now()->format('Y-m-d'));
     }
-    return ['due' => $due, 'blocking' => $blocking && (bool) ((app_config()['flags'] ?? [])['training_required'] ?? false)];
-}
-
-function cap_training_next_try(?array $r): ?string
-{
-    if ($r === null || $r['last_attempt_at'] === null || cap_training_status($r) === 'done' || (int) $r['last_score'] >= 80) {
-        return null;
-    }
-    $t = (new DateTimeImmutable($r['last_attempt_at'], cap_now()->getTimezone()))->modify('+10 minutes');
-    return $t > cap_now() ? $t->format('Y-m-d H:i:s') : null;
+    $on = (bool) ((app_config()['flags'] ?? [])['training_required'] ?? false);
+    return ['due' => $due, 'blocking' => $on && $todo > 0 && !$today, 'today_done' => $today];
 }
 
 /** GET /training — every module with its texts in all languages (no answers) and the driver's progress. */
@@ -115,7 +112,7 @@ function cap_training(): void
             'quiz' => array_map(static fn ($q) => ['q' => $q['q'], 'options' => $q['options']], $m['quiz']),
             'status' => cap_training_status($r), 'refresh_reason' => $r['refresh_reason'] ?? null,
             'video_pct' => (int) ($r['video_pct'] ?? 0), 'video_done' => ($r['video_done_at'] ?? null) !== null,
-            'attempts' => (int) ($r['attempts'] ?? 0), 'last_score' => $r['last_score'] ?? null, 'next_try_at' => cap_training_next_try($r),
+            'attempts' => (int) ($r['attempts'] ?? 0), 'last_score' => $r['last_score'] ?? null
         ];
     }
     Response::success(['modules' => $out] + cap_training_summary($driver, $rows));
@@ -151,9 +148,6 @@ function cap_training_quiz(): void
     if (($r['video_done_at'] ?? null) === null) {
         Response::error('VIDEO_FIRST', 'Watch the video first.', 409);
     }
-    if (($next = cap_training_next_try($r)) !== null) {
-        Response::error('TRY_LATER', 'You can try again at ' . substr($next, 11, 5) . '.', 429);
-    }
     $results = [];
     foreach ($m['quiz'] as $i => $q) {
         $results[] = isset($answers[$i]) && (int) $answers[$i] === $q['answer'] && is_int($answers[$i]);
@@ -162,7 +156,8 @@ function cap_training_quiz(): void
     $passed = $score >= 80;
     $firstTry = $passed && (int) $r['attempts'] === 0 && $r['passed_at'] === null ? 1 : 0;
     app_query('UPDATE app_training SET attempts = attempts + 1, last_attempt_at = NOW(), last_score = ?,
-        passed_at = IF(?, NOW(), passed_at), first_try = IF(?, ?, 0) WHERE driver_id = ? AND module = ?',
-        'iiiiis', [$score, $passed ? 1 : 0, $passed ? 1 : 0, $firstTry, (int) $driver['driver_id'], $m['id']]);
+        passed_at = IF(?, NOW(), passed_at), first_try = IF(?, ?, 0),
+        video_pct = IF(?, video_pct, 0), video_done_at = IF(?, video_done_at, NULL) WHERE driver_id = ? AND module = ?',
+        'iiiiiiis', [$score, $passed ? 1 : 0, $passed ? 1 : 0, $firstTry, $passed ? 1 : 0, $passed ? 1 : 0, (int) $driver['driver_id'], $m['id']]); // a fail: watch the video again
     Response::success(['score' => $score, 'passed' => $passed, 'results' => $results, 'points' => $passed ? ($firstTry ? 20 : 10) : 0]);
 }

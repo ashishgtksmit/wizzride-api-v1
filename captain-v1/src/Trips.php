@@ -259,7 +259,7 @@ function cap_trips_board(): void
         Response::error('CHECKLIST_PENDING', 'Finish today’s start checklist before boarding passengers.', 409);
     }
     if (cap_training_summary($driver)['blocking']) {
-        Response::error('TRAINING_PENDING', 'Finish the safety training in the app before boarding passengers.', 409);
+        Response::error('TRAINING_PENDING', 'Finish today\'s training module in the app before boarding passengers.', 409);
     }
     $noTicket = (string) (app_json_body()['no_ticket'] ?? '');
     if ($noTicket !== '' && !in_array($noTicket, CAP_NO_TICKET_REASONS, true)) {

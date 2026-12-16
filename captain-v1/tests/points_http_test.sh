@@ -95,15 +95,18 @@ expect "$(post /training/video '{"module":"hill_driving","pct":10}')" '"video_pc
 Q=$(post /training/quiz '{"module":"hill_driving","answers":[0,0,0,0,0,0,0]}')
 expect "$Q" '"passed":false' "wrong answers fail"
 expect "$Q" '"results":\[false,false,true,false,false,false,false\]' "each answer marked"
-expect "$(post /training/quiz '{"module":"hill_driving","answers":[1,2,0,1,2,2,2]}')" TRY_LATER "retry only after 10 minutes"
-mysql -uroot $DB -e "UPDATE app_training SET last_attempt_at = NOW() - INTERVAL 11 MINUTE"
+expect "$(post /training/quiz '{"module":"hill_driving","answers":[1,2,0,1,2,2,2]}')" VIDEO_FIRST "a fail means watching the video again"
+expect "$(get /training $TA)" '"id":"hill_driving".*"video_pct":0,"video_done":false' "video progress reset after the fail"
+post /training/video '{"module":"hill_driving","pct":100}' >/dev/null
 expect "$(post /training/quiz '{"module":"hill_driving","answers":[1,2,0,1,2,2,0]}')" '"score":86,"passed":true,.*"points":10' "6 of 7 = 86%: pass on the second try, +10"
 post /training/video '{"module":"fatigue_phone","pct":100}' >/dev/null
 expect "$(post /training/quiz '{"module":"fatigue_phone","answers":[1,1,2,2,1,1]}')" '"passed":true,.*"points":20' "first-try pass +20"
 expect "$(get /points $TA)" '"training":30' "training points in the week"
 expect "$(get /training $TA)" '"due":4' "4 modules left"
 echo "<?php return ['early_access_phones' => ['8637554387', '9800000011'], 'storage_dir' => '$STORE', 'points_start' => '$(d -30)', 'overpass_url' => 'http://127.0.0.1:1/', 'flags' => ['training_required' => true]];" > "$CFG"
-expect "$(get /checklist/today $TA)" '"training":{"due":4,"blocking":true}' "with the flag on, unpassed safety modules block boarding"
+expect "$(get /checklist/today $TA)" '"training":{"due":4,"blocking":false,"today_done":true}' "flag on: a module passed today, boarding open"
+mysql -uroot $DB -e "UPDATE app_training SET passed_at = passed_at - INTERVAL 1 DAY"
+expect "$(get /checklist/today $TA)" '"training":{"due":4,"blocking":true,"today_done":false}' "next day: one more module before boarding"
 mysql -uroot $DB -e "SET @a = (SELECT driver_id FROM driver_details WHERE driver_contact='8637554387');
   INSERT INTO app_safety_events (driver_id, kind, happened_at, created_at, source) VALUES (@a,'speeding',NOW() - INTERVAL 3 DAY,NOW(),'car'),(@a,'speeding',NOW() - INTERVAL 5 DAY,NOW(),'car');
   UPDATE app_training SET passed_at = NOW() - INTERVAL 40 DAY WHERE module IN ('hill_driving','fatigue_phone');

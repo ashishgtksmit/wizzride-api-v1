@@ -88,7 +88,7 @@ function cap_digest(string $from, string $to): array
         $rows = cap_training_rows(['driver_id' => $id]);
         $todo = [];
         foreach (cap_training_modules() as $m) {
-            if ($m['safety'] && cap_training_status($rows[$m['id']] ?? null) === 'todo') {
+            if (cap_training_status($rows[$m['id']] ?? null) === 'todo') {
                 $todo[] = $e($m['title']['en'] ?? $m['id']);
             }
         }
@@ -124,7 +124,7 @@ function cap_digest(string $from, string $to): array
         . (count($safe) > 5 ? '<p style="color:#555">+ ' . (count($safe) - 5) . ' more driver(s) with alerts.</p>' : '')
         . ($sos !== [] ? '<p><b>SOS</b></p>' . $table(['When', 'Driver', 'Type'], $sos) : '')
         . $h2('3. Training and points')
-        . '<p><b>Safety training not finished' . ($flag ? ' (these drivers cannot board)' : ' (not blocking: training_required is off)') . '</b></p>'
+        . '<p><b>Training not finished' . ($flag ? ' (one module a day before boarding)' : ' (not blocking: training_required is off)') . '</b></p>'
         . $table(['Driver', 'Modules left'], $blocked)
         . '<p><b>Failed quizzes this week</b></p>' . $table(['Driver', 'Module', 'Tries', 'Last score'], $failed)
         . '<p><b>Top 10 on points</b></p>' . $table(['Driver', 'Points'], $top)
