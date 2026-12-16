@@ -49,6 +49,9 @@ function cap_digest(string $from, string $to): array
     foreach (app_query("SELECT driver_id, day FROM app_checklist WHERE day BETWEEN ? AND ? AND skip_reason = 'camera' ORDER BY day", 'ss', [$from, $to]) as $r) {
         $look[] = [$e($r['day']), $name((int) $r['driver_id']), 'Used the weekly camera pass (no photos that day)'];
     }
+    foreach (app_query('SELECT driver_id, LEFT(created_at, 10) AS day, pnr, reason FROM app_board_no_ticket WHERE created_at BETWEEN ? AND ?', 'ss', $range) as $r) {
+        $look[] = [$e($r['day']), $name((int) $r['driver_id']), 'Boarded ' . $e($r['pnr']) . ' without a ticket scan (' . $e(str_replace('_', ' ', $r['reason'])) . ')'];
+    }
     usort($look, static fn ($a, $b) => strcmp($a[0], $b[0]));
 
     // 2. Safety: the same counts the points use (car GPS wins when the car has it)

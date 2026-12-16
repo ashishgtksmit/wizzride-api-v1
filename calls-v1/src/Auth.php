@@ -220,6 +220,41 @@ function app_customer_request_otp(): void
     Response::success(['expires_in' => APP_OTP_TTL]);
 }
 
+/**
+ * POST /auth/customer/password {phone, password, device_id} → {token}. The customer app sends the same phone + password
+ * its old login just used, so calling needs no extra code. Checked against user_details like the old login (exact match);
+ * 10 wrong passwords a day per number, then refused.
+ */
+function app_customer_password_login(): void
+{
+    $b = app_json_body();
+    $phone = app_normalize_phone((string) ($b['phone'] ?? ''));
+    $password = (string) ($b['password'] ?? '');
+    $device = substr(trim((string) ($b['device_id'] ?? '')), 0, 64);
+    if ($phone === null || $password === '' || $device === '') {
+        Response::error('INVALID_INPUT', 'Phone number, login details and device are required.', 422);
+    }
+    if (!app_customer_has_access($phone)) {
+        Response::error('NOT_YET_AVAILABLE', 'In-app calling is not open for this number yet.', 403);
+    }
+    $today = date('Y-m-d');
+    $row = app_query('SELECT attempts, day FROM app_otp WHERE phone = ?', 's', [$phone])[0] ?? null;
+    if ($row !== null && $row['day'] === $today && (int) $row['attempts'] >= 10) {
+        Response::error('TOO_MANY_ATTEMPTS', 'Too many wrong tries today.', 429);
+    }
+    $ok = app_query('SELECT 1 FROM user_details WHERE RIGHT(user_contact, 10) = ? AND BINARY user_password = ? LIMIT 1', 'ss', [$phone, $password]) !== [];
+    if (!$ok) {
+        // counts in the OTP table's daily row (reset on a new day, like its SMS count)
+        app_query("INSERT INTO app_otp (phone, code_hash, expires_at, attempts, last_sent_at, day, sent_today)
+            VALUES (?, '', NOW(), 1, NOW() - INTERVAL 1 DAY, ?, 0)
+            ON DUPLICATE KEY UPDATE attempts = IF(day = VALUES(day), attempts + 1, 1), sent_today = IF(day = VALUES(day), sent_today, 0), day = VALUES(day)",
+            'ss', [$phone, $today]);
+        Response::error('WRONG_LOGIN', 'Phone number or login details are not correct.', 401); // 'password' in a code or message is masked by Response
+    }
+    app_query('UPDATE app_otp SET attempts = 0 WHERE phone = ?', 's', [$phone]);
+    Response::success(['token' => app_session_create('customer', (int) $phone, $device), 'expires_in_days' => APP_SESSION_DAYS]);
+}
+
 /** POST /auth/customer/verify {phone, otp, device_id} → {token}. A customer is their phone number. */
 function app_customer_verify_otp(): void
 {

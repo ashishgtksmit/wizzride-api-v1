@@ -261,6 +261,10 @@ function cap_trips_board(): void
     if (cap_training_summary($driver)['blocking']) {
         Response::error('TRAINING_PENDING', 'Finish the safety training in the app before boarding passengers.', 409);
     }
+    $noTicket = (string) (app_json_body()['no_ticket'] ?? '');
+    if ($noTicket !== '' && !in_array($noTicket, CAP_NO_TICKET_REASONS, true)) {
+        Response::error('INVALID_INPUT', 'Please pick why there is no ticket.', 422);
+    }
     if ($p['type'] === 'wizzshare') {
         $r = cap_legacy('updateboadringstatus', ['PNR' => $p['pnr'], 'status' => 'BOARDED', 'driverID' => cap_driver_phone($driver)]);
         if ($r !== 'UPDATED') {
@@ -272,8 +276,39 @@ function cap_trips_board(): void
     } else {
         Response::error('NOT_SUPPORTED', 'Boarding is not used for this trip.', 409);
     }
+    if ($noTicket !== '') {
+        cap_board_no_ticket_alert($driver, $p, $noTicket);
+    }
     $p['status'] = 'boarded';
     Response::success(['passenger' => cap_public($p)]);
+}
+
+const CAP_NO_TICKET_REASONS = ['phone_dead', 'qr_fails', 'no_ticket', 'other'];
+
+/** Boarded without a ticket scan: logged for the digest and emailed to the team at once. Never stops the boarding. */
+function cap_board_no_ticket_alert(array $driver, array $p, string $reason): void
+{
+    try {
+        app_query('INSERT INTO app_board_no_ticket (driver_id, pnr, trip_type, reason, created_at) VALUES (?, ?, ?, ?, NOW())',
+            'isss', [(int) $driver['driver_id'], $p['pnr'], $p['type'], $reason]);
+        $e = static fn ($v) => htmlspecialchars(trim((string) $v), ENT_QUOTES);
+        $why = ['phone_dead' => "Rider's phone is dead or off", 'qr_fails' => "Ticket won't scan", 'no_ticket' => "Rider can't find the ticket",
+            'other' => 'Other reason'][$reason];
+        cap_legacy('sendemail', [
+            'message' => 'A captain boarded a rider <b>without scanning a ticket</b>. Please check the booking.<br><br>'
+                . 'Captain: ' . $e($driver['driver_fname'] . ' ' . $driver['driver_lname']) . '<br>'
+                . 'Trip type: ' . $e(strtoupper($p['type'])) . '<br>PNR: ' . $e($p['pnr']) . '<br>Passenger: ' . $e($p['name'])
+                . '<br>Pick-up: ' . $e($p['pickup']) . ' at ' . $e($p['time']) . '<br>Reason given: ' . $e($why)
+                . '<br><br>(sent from the new Captain app)',
+            'subjectname' => 'Boarded without ticket: ' . $p['pnr'] . ' (' . $p['name'] . ')',
+            'fromaddress' => 'customersupport@wizzride.com', 'fromname' => 'Wizzride App Notification',
+            'toaddress' => 'customersupport@wizzride.com', 'toname' => 'Customer Support Team',
+            'ccaddress' => 'attentionmail@wizzride.com', 'ccname' => 'Attention Mail',
+            'bccaddress' => '', 'bccname' => '', 'attachmentname' => '',
+        ]);
+    } catch (Throwable $e) {
+        error_log('captain-v1 no-ticket alert failed: ' . $e->getMessage());
+    }
 }
 
 /** POST /trips/drop {pnr, rating 1-5, comments} — for WizzShare the rating IS the drop (old rule) */

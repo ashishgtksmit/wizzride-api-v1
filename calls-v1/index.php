@@ -19,6 +19,7 @@ app_run('calls-v1', [
     ['POST', '/auth/logout', 'app_logout'],
     ['POST', '/auth/customer/otp', 'app_customer_request_otp'],
     ['POST', '/auth/customer/verify', 'app_customer_verify_otp'],
+    ['POST', '/auth/customer/password', 'app_customer_password_login'],
     ['POST', '/calls/device', 'app_calls_device'],
     ['GET', '/calls/ice', 'app_calls_ice'],
     ['POST', '/calls/start', 'app_calls_start'],

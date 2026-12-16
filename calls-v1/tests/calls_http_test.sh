@@ -9,7 +9,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 
 mysql -uroot -e "DROP DATABASE IF EXISTS $DB; CREATE DATABASE $DB; DROP DATABASE IF EXISTS $FB; CREATE DATABASE $FB;
   CREATE USER IF NOT EXISTS 't'@'localhost' IDENTIFIED BY 't'; GRANT ALL ON $DB.* TO 't'@'localhost'; GRANT ALL ON $FB.* TO 't'@'localhost';"
-for t in driver_details pdf_details; do awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB; done
+for t in driver_details pdf_details user_details; do awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB; done
 awk '/ALTER TABLE `driver_details`/,/;$/' "$SCHEMA" | mysql -uroot $DB
 mysql -uroot $DB < "$HERE/migrations/2026_12_03_001_auth.sql"
 mysql -uroot $DB < "$HERE/migrations/2026_12_08_012_calls.sql"
@@ -30,6 +30,7 @@ mysql -uroot $DB -e "SET SESSION sql_mode='';
    ('WS6','$NOW10','ASHISH','8637554387','OLD TRIP','$YDAY','9800000001','',NULL);
   UPDATE pdf_details SET dropStatusTimestamp = NOW() - INTERVAL 1 DAY WHERE PNR='WS6';
   UPDATE pdf_details SET APPID = 9800000003 WHERE PNR='WS1';
+  INSERT INTO user_details (user_ID, user_contact, user_password) VALUES (1, '+919800000001', 'Secret#1');
   INSERT INTO app_sessions (token_hash, user_type, user_id, device_id, created_at, last_used_at, expires_at)
     VALUES (SHA2('$BTOK',256), 'customer', 9800000003, 'B', NOW(), NOW(), NOW() + INTERVAL 1 DAY);"
 mysql -uroot $FB -e "CREATE TABLE booking_details (PNR varchar(20), TRAVEL_DATE varchar(20), DEPARTURE_TIME varchar(20), PASSENGER_NAME varchar(100), PASSENGER_NUMBER varchar(20),
@@ -59,6 +60,16 @@ CT=$(field "$(post /auth/customer/verify "{\"phone\":\"9800000001\",\"otp\":\"$C
 [ ${#CT} -eq 64 ] || fail "customer token"
 expect "$(q "SELECT user_id FROM app_sessions WHERE user_type='customer'")" 9800000001 "10-digit phone fits user_id"
 expect "$(get /auth/me "$CT")" UNAUTHENTICATED "customer token is not a driver token"
+
+# customer login with the old app's password (no OTP)
+expect "$(post /auth/customer/password '{"phone":"9800000002","password":"x","device_id":"p"}')" NOT_YET_AVAILABLE "password login: only test numbers"
+expect "$(post /auth/customer/password '{"phone":"9800000001","password":"secret#1","device_id":"p"}')" WRONG_LOGIN "password is case-sensitive, like the old login"
+PT=$(field "$(post /auth/customer/password '{"phone":"9800000001","password":"Secret#1","device_id":"p"}')" token)
+[ ${#PT} -eq 64 ] || fail "password login token"
+q "UPDATE app_otp SET attempts = 10, day = CURDATE() WHERE phone = '9800000001'"
+expect "$(post /auth/customer/password '{"phone":"9800000001","password":"Secret#1","device_id":"p"}')" TOO_MANY_ATTEMPTS "10 wrong tries a day"
+q "UPDATE app_otp SET attempts = 0 WHERE phone = '9800000001'"
+CT=$(field "$(post /auth/customer/password '{"phone":"9800000001","password":"Secret#1","device_id":"c"}')" token) # this phone's session from here on
 
 # devices + ICE
 expect "$(post /calls/device '{"platform":"pc","fcm_token":"x"}' "$CT")" INVALID_INPUT "bad platform"

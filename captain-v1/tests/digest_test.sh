@@ -14,7 +14,7 @@ for t in driver_details car_details rating_comment_details; do
   awk "/CREATE TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB
   awk "/ALTER TABLE \`$t\`/,/;\$/" "$SCHEMA" | mysql -uroot $DB
 done
-for m in 2026_12_03_001_auth 2026_12_03_004_checklist 2026_12_03_005_face 2026_12_04_006_wall 2026_12_04_007_fuel 2026_12_04_008_safety 2026_12_04_009_car_gps 2026_12_04_010_points 2026_12_04_011_training; do
+for m in 2026_12_03_001_auth 2026_12_03_004_checklist 2026_12_03_005_face 2026_12_04_006_wall 2026_12_04_007_fuel 2026_12_04_008_safety 2026_12_04_009_car_gps 2026_12_04_010_points 2026_12_04_011_training 2026_12_16_014_board_no_ticket; do
   mysql -uroot $DB < "$ROOT/calls-v1/migrations/$m.sql"
 done
 mysql -uroot $DB -e "
